@@ -102,10 +102,10 @@ typedef struct Obj
 } Obj;
 
 // Constants
-static Obj *True = &(Obj) { TTRUE };
-static Obj *Nil = &(Obj) { TNIL };
-static Obj *Dot = &(Obj) { TDOT };
-static Obj *Cparen = &(Obj) { TCPAREN };
+static Obj *True = &(Obj) {.type = TTRUE };
+static Obj *Nil = &(Obj) {.type = TNIL };
+static Obj *Dot = &(Obj) {.type = TDOT };
+static Obj *Cparen = &(Obj) {.type = TCPAREN };
 
 // The list containing all symbols. Such data structure is traditionally called the "obarray", but I
 // avoid using it as a variable name as this is not an array but a list.
@@ -183,6 +183,9 @@ static void gc (void *root);
     Obj **var2 = (Obj **)(root_ADD_ROOT_ + 2);  \
     Obj **var3 = (Obj **)(root_ADD_ROOT_ + 3);  \
     Obj **var4 = (Obj **)(root_ADD_ROOT_ + 4)
+
+
+extern struct Obj *make_env (void *root, Obj ** vars, Obj ** up);
 
 // Round up the given value to a multiple of size. Size must be a power of 2. It adds size - 1
 // first, then zero-ing the least significant bits to make the result a multiple of size. I know
@@ -701,7 +704,8 @@ is_list (Obj *obj)
 }
 
 static Obj *
-apply_func (void *root, Obj **env, Obj **fn, Obj **args)
+apply_func (void *root, Obj **env
+	    __attribute__((unused)), Obj **fn, Obj **args)
 {
   DEFINE3 (params, newenv, body);
   *params = (*fn)->params;
@@ -805,7 +809,8 @@ eval (void *root, Obj **env, Obj **obj)
 
 // 'expr
 static Obj *
-prim_quote (void *root, Obj **env, Obj **list)
+prim_quote (void *root __attribute__((unused)),
+	    Obj **env __attribute__((unused)), Obj **list)
 {
   if (length (*list) != 1)
     error ("Malformed quote");
@@ -889,10 +894,12 @@ prim_while (void *root, Obj **env, Obj **list)
 
 // (gensym)
 static Obj *
-prim_gensym (void *root, Obj **env, Obj **list)
+prim_gensym (void *root, Obj **env __attribute__((unused)),
+	     Obj **list __attribute__((unused)))
 {
   static int count = 0;
-  char buf[10];
+  char buf[16];
+  memset (buf, 0, sizeof (buf));
   snprintf (buf, sizeof (buf), "G__%d", count++);
   return make_symbol (root, buf);
 }
@@ -1178,6 +1185,7 @@ getEnvFlag (char *name)
 int
 main (int argc, char **argv)
 {
+#warning should handle argc/argv for --help and --version
   // Debug flags
   debug_gc = getEnvFlag ("MINILISP_DEBUG_GC");
   always_gc = getEnvFlag ("MINILISP_ALWAYS_GC");
