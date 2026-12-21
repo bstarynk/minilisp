@@ -1,4 +1,5 @@
-CFLAGS=-std=gnu99 -g -O2 -Wall
+CC?= /usr/bin/gcc
+CFLAGS=-std=gnu99 -g -O2 -Wall -Wextra -Wmissing-prototypes
 
 .PHONY: clean test
 
