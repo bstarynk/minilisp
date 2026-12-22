@@ -35,6 +35,7 @@ extern int64_t rps_prime_above (int64_t n);
 extern int64_t rps_prime_below (int64_t n);
 extern int rps_print_encoded_string (FILE *outf, const char *str);
 extern pthread_t rps_main_thread_handle;
+extern int utf_length (const char *str);
 
 #if USE_RPS_BACKTRACE
 extern struct backtrace_state *rps_backtrace_common_state;
@@ -50,15 +51,23 @@ extern void rps_backtrace_print (struct backtrace_state *state, int skip, FILE *
 extern void rps_backtrace_error_cb (void *data, const char *msg, int errnum);
 #endif /* USE_RPS_BACKTRACE */
 
-static
-__attribute ((noreturn))
-     void error (char *fmt, ...)
+static void
+error (char *fmt, ...)
 {
   va_list ap;
   va_start (ap, fmt);
   vfprintf (stderr, fmt, ap);
   fprintf (stderr, "\n");
   va_end (ap);
+  fflush (NULL);
+#if USE_RPS_BACKTRACE
+  if (rps_backtrace_common_state && pthread_self () == rps_main_thread_handle)
+    {
+#pragma message "error is printing a backtrace"
+      rps_backtrace_print (rps_backtrace_common_state, 1, stderr);
+      fflush (NULL);
+    }
+#endif /*USE_RPS_BACKTRACE */
   exit (1);
 }
 
@@ -130,6 +139,16 @@ rps_backtrace_print (struct backtrace_state *state, int skip, FILE *f)
 {
   struct rps_print_backtrace_data_st data;
   memset (&data, 0, sizeof (data));
+  pthread_t selfth = pthread_self ();
+  if (selfth != rps_main_thread_handle)
+    {
+      char thname[32];
+      memset (thname, 0, sizeof (thname));
+      int notok = pthread_getname_np (selfth, thname, sizeof (thname) - 2);
+      if (!notok)
+        fprintf (f, "[backtrace from non main thread %s]\n", thname);
+      return;
+    };
   data.state = state;
   data.f = f;
   backtrace_full (state, skip + 1, rps_printbt_callback,
@@ -259,6 +278,35 @@ rps_print_encoded_string (FILE *outf, const char *str)
     }
   return ln;
 }                               /* end rps_print_encoded_string */
+
+int
+utf_length (const char *str)
+{
+  int utfcount = 0;
+  if (!str)
+    return 0;
+  size_t ln = strlen (str);
+  const char *ends = str + ln;
+  if (u8_check ((const uint8_t *) str, ln) != NULL)
+    return -1;
+  const char *pc = str;
+  const char *nextp = NULL;
+  for (; *pc; pc = nextp)
+    {
+      nextp = NULL;
+      ucs4_t uc = 0;
+      int bylen = u8_mbtouc (&uc, (const uint8_t *) pc, ends - pc);
+      if (bylen < 0)
+        return -1;
+      assert (bylen > 0 && bylen <= 6); // UTF8 glyphs need at most six bytes
+      if (bylen > 0)
+        nextp = pc + bylen;
+      else
+        return -1;
+      utfcount++;
+    };
+  return utfcount;
+}                               /* end utf_length */
 
 // A zero-terminated array of primes, gotten with something similar to :
 //  primesieve  2 32000000000 -p | awk '($1>p+p/10){print $1, ","; p=$1}' | indent | fmt
@@ -490,7 +538,7 @@ static Obj *Symbols;
 //======================================================================
 
 // The size of the heap in byte
-#define MEMORY_SIZE (1<<20)     /*was 65536 */
+#define MEMORY_SIZE (4<<20)     /*was 65536 bytes now 4 megabytes */
 
 // The pointer pointing to the beginning of the current heap
 static void *memory;
@@ -654,8 +702,11 @@ forward (Obj *obj)
 static void *
 alloc_semispace ()
 {
-  return mmap (NULL, MEMORY_SIZE, PROT_READ | PROT_WRITE,
-               MAP_PRIVATE | MAP_ANON, -1, 0);
+  void *ad = mmap (NULL, MEMORY_SIZE, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANON, -1, 0);
+  if (ad == MAP_FAILED)
+    error ("failed to mmap %d kilobytes\n", MEMORY_SIZE / 1024);
+  return ad;
 }
 
 // Copies the root objects.
@@ -1556,7 +1607,9 @@ getEnvFlag (char *name)
 int
 main (int argc, char **argv)
 {
-#warning should handle argc/argv for --help and --version
+  // Debug flags
+  debug_gc = getEnvFlag ("MINILISP_DEBUG_GC");
+  always_gc = getEnvFlag ("MINILISP_ALWAYS_GC");
   if (argc >= 1 && !strcmp (argv[1], "--version"))
     {
       printf ("%s git %s: (minilisp improved by Basile Starynkevitch)\n",
@@ -1564,9 +1617,17 @@ main (int argc, char **argv)
       printf ("\t see bstarynk/minilisp on github.com\n");
       exit (0);
     }
-  // Debug flags
-  debug_gc = getEnvFlag ("MINILISP_DEBUG_GC");
-  always_gc = getEnvFlag ("MINILISP_ALWAYS_GC");
+  else if (argc >= 1 && !strcmp (argv[1], "--help"))
+    {
+      printf ("%s usage (minilisp improved by Basile Starynkevitch)\n", argv[0]);
+      printf ("\t --help              # this help\n");
+      printf ("\t --version           # version information\n");
+      printf ("\t --debug             # debug flag\n");
+      printf ("\t                     # or $MINILISP_DEBUG_GC\n");
+      printf ("\t --always            # always run the garbage collector\n");
+      printf ("\t                     # or $MINILISP_ALWAYS_GC\n");
+      exit (0);
+    }
   rps_main_thread_handle = pthread_self ();
   pthread_setname_np (rps_main_thread_handle, "mainth");
   rps_backtrace_common_state =
@@ -1576,9 +1637,22 @@ main (int argc, char **argv)
       fprintf (stderr, "%s failed to make backtrace state.\n", argv[0]);
       exit (EXIT_FAILURE);
     };
+  for (int aix = 1; aix < argc; aix++)
+    {
+      const char *curarg = argv[aix];
+      if (!strcmp (curarg, "--debug"))
+        debug_gc = true;
+      else if (!strcmp (curarg, "--always"))
+        always_gc = true;
+    }
   // Memory allocation
   memory = alloc_semispace ();
-
+  if (debug_gc)
+    printf ("%s enables debugging (git %s)\n", argv[0], short_git);
+  if (always_gc)
+    printf ("%s with always run the garbage collector (git %s)\n",
+            argv[0], short_git);
+  fflush (NULL);
   // Constants and primitives
   Symbols = Nil;
   void *root = NULL;
@@ -1600,4 +1674,4 @@ main (int argc, char **argv)
       print (eval (root, env, expr));
       printf ("\n");
     }
-}
+}                               /* end main */
