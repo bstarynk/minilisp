@@ -26,7 +26,10 @@
 extern const char short_git[];
 const char short_git[] = SHORT_GIT;
 
-static void error (char *fmt, ...) __attribute__((noreturn, format (printf, 1, 2)));
+static void error_at (const char *fun, int lin, char *fmt, ...)
+  __attribute__((noreturn, format (printf, 3, 4)));
+#define ERROR(...) error_at(__FUNCTION__, __LINE__, ##__VA_ARGS__)
+
 #define USE_RPS_BACKTRACE 1
 /// our rps_ functions are copied from github.com/RefPerSys/refpersys-in-c
 extern int64_t rps_prime_of_index (int ix);
@@ -35,7 +38,9 @@ extern int64_t rps_prime_above (int64_t n);
 extern int64_t rps_prime_below (int64_t n);
 extern int rps_print_encoded_string (FILE *outf, const char *str);
 extern pthread_t rps_main_thread_handle;
-extern int utf_length (const char *str);
+// return the number of UTF8 glyphs, computing some hash into phash if
+// it is not null
+extern int utf_hash_length (uint32_t *phash, const char *str);
 
 #if USE_RPS_BACKTRACE
 extern struct backtrace_state *rps_backtrace_common_state;
@@ -52,9 +57,10 @@ extern void rps_backtrace_error_cb (void *data, const char *msg, int errnum);
 #endif /* USE_RPS_BACKTRACE */
 
 static void
-error (char *fmt, ...)
+error_at (const char *fun, int lin, char *fmt, ...)
 {
   va_list ap;
+  fprintf (stderr, "%s:%d:%s ", __FILE__, lin, fun ? fun : "?");
   va_start (ap, fmt);
   vfprintf (stderr, fmt, ap);
   fprintf (stderr, "\n");
@@ -69,7 +75,7 @@ error (char *fmt, ...)
     }
 #endif /*USE_RPS_BACKTRACE */
   exit (1);
-}
+}                               /* end error_at */
 
 #if USE_RPS_BACKTRACE
 /* Print one level of a backtrace.  */
@@ -280,11 +286,14 @@ rps_print_encoded_string (FILE *outf, const char *str)
 }                               /* end rps_print_encoded_string */
 
 int
-utf_length (const char *str)
+utf_hash_length (uint32_t *phash, const char *str)
 {
   int utfcount = 0;
+  if (phash)
+    *phash = 0;
   if (!str)
     return 0;
+  uint32_t h = 0;
   size_t ln = strlen (str);
   const char *ends = str + ln;
   if (u8_check ((const uint8_t *) str, ln) != NULL)
@@ -304,9 +313,18 @@ utf_length (const char *str)
       else
         return -1;
       utfcount++;
+      if (phash)
+        h = (h * 17) ^ ((uc * 31) + (utfcount & 0xffff));
     };
+  if (phash)
+    {
+      if (h == 0)
+        *phash = (ln & 0xff) + 3;
+      else
+        *phash = h;
+    }
   return utfcount;
-}                               /* end utf_length */
+}                               /* end utf_hash_length */
 
 // A zero-terminated array of primes, gotten with something similar to :
 //  primesieve  2 32000000000 -p | awk '($1>p+p/10){print $1, ","; p=$1}' | indent | fmt
@@ -501,7 +519,8 @@ typedef struct Obj
       struct Obj *cdr;
     };
     // Symbol
-    char name[1];
+    char sym_name[sizeof (intptr_t) - sizeof (uint16_t)];
+    uint16_t sym_hash;
     // Primitive
     Primitive *fn;
     // Function or Macro
@@ -531,6 +550,7 @@ static Obj *Cparen = &(Obj) {.type = TCPAREN };
 
 // The list containing all symbols. Such data structure is traditionally called the "obarray", but I
 // avoid using it as a variable name as this is not an array but a list.
+#pragma message "Symbols is obsolete, should use a Symb_Table"
 static Obj *Symbols;
 
 //======================================================================
@@ -649,7 +669,7 @@ alloc (void *root, int type, size_t size)
   // Terminate the program if we couldn't satisfy the memory request. This can happen if the
   // requested size was too large or the from-space was filled with too many live objects.
   if (MEMORY_SIZE < mem_nused + size)
-    error ("Memory exhausted");
+    ERROR ("Memory exhausted");
 
   // Allocate the object.
   Obj *obj = memory + mem_nused;
@@ -705,7 +725,7 @@ alloc_semispace ()
   void *ad = mmap (NULL, MEMORY_SIZE, PROT_READ | PROT_WRITE,
                    MAP_PRIVATE | MAP_ANON, -1, 0);
   if (ad == MAP_FAILED)
-    error ("failed to mmap %d kilobytes\n", MEMORY_SIZE / 1024);
+    ERROR ("failed to mmap %d kilobytes\n", MEMORY_SIZE / 1024);
   return ad;
 }
 
@@ -765,7 +785,7 @@ gc (void *root)
           scan1->up = forward (scan1->up);
           break;
         default:
-          error ("Bug: copy: unknown type %d", scan1->type);
+          ERROR ("Bug: copy: unknown type %d", scan1->type);
         }
       scan1 = (Obj *) ((uint8_t *) scan1 + scan1->size);
     }
@@ -804,8 +824,15 @@ cons (void *root, Obj **car, Obj **cdr)
 static Obj *
 make_symbol (void *root, char *name)
 {
+  if (!name)
+    return Nil;
+  uint32_t h = 0;
+  int l = utf_hash_length (&h, name);
+  if (l < 0)
+    return Nil;
   Obj *sym = alloc (root, TSYMBOL, strlen (name) + 1);
-  strcpy (sym->name, name);
+  strcpy (sym->sym_name, name);
+  sym->sym_hash = (typeof (sym->sym_hash)) h;
   return sym;
 }
 
@@ -908,14 +935,14 @@ read_list (void *root)
     {
       *obj = read_expr (root);
       if (!*obj)
-        error ("Unclosed parenthesis");
+        ERROR ("Unclosed parenthesis");
       if (*obj == Cparen)
         return reverse (*head);
       if (*obj == Dot)
         {
           *last = read_expr (root);
           if (read_expr (root) != Cparen)
-            error ("Closed parenthesis expected after dot");
+            ERROR ("Closed parenthesis expected after dot");
           Obj *ret = reverse (*head);
           (*head)->cdr = *last;
           return ret;
@@ -930,7 +957,7 @@ static Obj *
 intern (void *root, char *name)
 {
   for (Obj * p = Symbols; p != Nil; p = p->cdr)
-    if (strcmp (name, p->car->name) == 0)
+    if (strcmp (name, p->car->sym_name) == 0)
       return p->car;
   DEFINE1 (sym);
   *sym = make_symbol (root, name);
@@ -968,7 +995,7 @@ read_symbol (void *root, char c)
   while (isalnum (peek ()) || strchr (symbol_chars, peek ()))
     {
       if (SYMBOL_MAX_LEN <= len)
-        error ("Symbol name too long");
+        ERROR ("Symbol name too long");
       buf[len++] = getchar ();
     }
   buf[len] = '\0';
@@ -1004,7 +1031,7 @@ read_expr (void *root)
         return make_int (root, -read_number (0));
       if (isalpha (c) || strchr (symbol_chars, c))
         return read_symbol (root, c);
-      error ("Don't know how to handle %c", c);
+      ERROR ("Don't know how to handle %c", c);
     }
 }
 
@@ -1038,7 +1065,7 @@ print (Obj *obj)
         printf(__VA_ARGS__);                    \
         return
       CASE (TINT, "%d", obj->value);
-      CASE (TSYMBOL, "%s", obj->name);
+      CASE (TSYMBOL, "%s", obj->sym_name);
       CASE (TPRIMITIVE, "<primitive>");
       CASE (TFUNCTION, "<function>");
       CASE (TMACRO, "<macro>");
@@ -1047,7 +1074,7 @@ print (Obj *obj)
       CASE (TNIL, "()");
 #undef CASE
     default:
-      error ("Bug: print: Unknown tag type: %d", obj->type);
+      ERROR ("Bug: print: Unknown tag type: %d", obj->type);
     }
 }
 
@@ -1085,7 +1112,7 @@ push_env (void *root, Obj **env, Obj **vars, Obj **vals)
   for (; (*vars)->type == TCELL; *vars = (*vars)->cdr, *vals = (*vals)->cdr)
     {
       if ((*vals)->type != TCELL)
-        error ("Cannot apply function: number of argument does not match");
+        ERROR ("Cannot apply function: number of argument does not match");
       *sym = (*vars)->car;
       *val = (*vals)->car;
       *map = acons (root, sym, val, map);
@@ -1145,7 +1172,7 @@ static Obj *
 apply (void *root, Obj **env, Obj **fn, Obj **args)
 {
   if (!is_list (*args))
-    error ("argument must be a list");
+    ERROR ("argument must be a list");
   if ((*fn)->type == TPRIMITIVE)
     return (*fn)->fn (root, env, args);
   if ((*fn)->type == TFUNCTION)
@@ -1154,7 +1181,7 @@ apply (void *root, Obj **env, Obj **fn, Obj **args)
       *eargs = eval_list (root, env, args);
       return apply_func (root, env, fn, eargs);
     }
-  error ("not supported");
+  ERROR ("not supported");
 }
 
 // Searches for a variable by symbol. Returns null if not found.
@@ -1206,7 +1233,7 @@ eval (void *root, Obj **env, Obj **obj)
         // Variable
         Obj *bind = find (env, *obj);
         if (!bind)
-          error ("Undefined symbol: %s", (*obj)->name);
+          ERROR ("Undefined symbol: %s", (*obj)->sym_name);
         return bind->cdr;
       }
     case TCELL:
@@ -1220,11 +1247,11 @@ eval (void *root, Obj **env, Obj **obj)
         *fn = eval (root, env, fn);
         *args = (*obj)->cdr;
         if ((*fn)->type != TPRIMITIVE && (*fn)->type != TFUNCTION)
-          error ("The head of a list must be a function");
+          ERROR ("The head of a list must be a function");
         return apply (root, env, fn, args);
       }
     default:
-      error ("Bug: eval: Unknown tag type: %d", (*obj)->type);
+      ERROR ("Bug: eval: Unknown tag type: %d", (*obj)->type);
     }
 }
 
@@ -1238,7 +1265,7 @@ prim_quote (void *root __attribute__((unused)),
             Obj **env __attribute__((unused)), Obj **list)
 {
   if (length (*list) != 1)
-    error ("Malformed quote");
+    ERROR ("Malformed quote");
   return (*list)->car;
 }
 
@@ -1247,7 +1274,7 @@ static Obj *
 prim_cons (void *root, Obj **env, Obj **list)
 {
   if (length (*list) != 2)
-    error ("Malformed cons");
+    ERROR ("Malformed cons");
   Obj *cell = eval_list (root, env, list);
   cell->cdr = cell->cdr->car;
   return cell;
@@ -1259,7 +1286,7 @@ prim_car (void *root, Obj **env, Obj **list)
 {
   Obj *args = eval_list (root, env, list);
   if (args->car->type != TCELL || args->cdr != Nil)
-    error ("Malformed car");
+    ERROR ("Malformed car");
   return args->car->car;
 }
 
@@ -1269,7 +1296,7 @@ prim_cdr (void *root, Obj **env, Obj **list)
 {
   Obj *args = eval_list (root, env, list);
   if (args->car->type != TCELL || args->cdr != Nil)
-    error ("Malformed cdr");
+    ERROR ("Malformed cdr");
   return args->car->cdr;
 }
 
@@ -1278,11 +1305,11 @@ static Obj *
 prim_setq (void *root, Obj **env, Obj **list)
 {
   if (length (*list) != 2 || (*list)->car->type != TSYMBOL)
-    error ("Malformed setq");
+    ERROR ("Malformed setq");
   DEFINE2 (bind, value);
   *bind = find (env, (*list)->car);
   if (!*bind)
-    error ("Unbound variable %s", (*list)->car->name);
+    ERROR ("Unbound variable %s", (*list)->car->sym_name);
   *value = (*list)->cdr->car;
   *value = eval (root, env, value);
   (*bind)->cdr = *value;
@@ -1296,7 +1323,7 @@ prim_setcar (void *root, Obj **env, Obj **list)
   DEFINE1 (args);
   *args = eval_list (root, env, list);
   if (length (*args) != 2 || (*args)->car->type != TCELL)
-    error ("Malformed setcar");
+    ERROR ("Malformed setcar");
   (*args)->car->car = (*args)->cdr->car;
   return (*args)->car;
 }
@@ -1306,7 +1333,7 @@ static Obj *
 prim_while (void *root, Obj **env, Obj **list)
 {
   if (length (*list) < 2)
-    error ("Malformed while");
+    ERROR ("Malformed while");
   DEFINE2 (cond, exprs);
   *cond = (*list)->car;
   while (eval (root, env, cond) != Nil)
@@ -1337,7 +1364,7 @@ prim_plus (void *root, Obj **env, Obj **list)
   for (Obj * args = eval_list (root, env, list); args != Nil; args = args->cdr)
     {
       if (args->car->type != TINT)
-        error ("+ takes only numbers");
+        ERROR ("+ takes only numbers");
       sum += args->car->value;
     }
   return make_int (root, sum);
@@ -1350,7 +1377,7 @@ prim_minus (void *root, Obj **env, Obj **list)
   Obj *args = eval_list (root, env, list);
   for (Obj * p = args; p != Nil; p = p->cdr)
     if (p->car->type != TINT)
-      error ("- takes only numbers");
+      ERROR ("- takes only numbers");
   if (args->cdr == Nil)
     return make_int (root, -args->car->value);
   int r = args->car->value;
@@ -1367,7 +1394,7 @@ prim_mult (void *root, Obj **env, Obj **list)
   for (Obj * args = eval_list (root, env, list); args != Nil; args = args->cdr)
     {
       if (args->car->type != TINT)
-        error ("* takes only numbers");
+        ERROR ("* takes only numbers");
       prod *= args->car->value;
     }
   return make_int (root, prod);
@@ -1381,7 +1408,7 @@ prim_div (void *root, Obj **env, Obj **list)
   for (Obj * args = eval_list (root, env, list); args != Nil; args = args->cdr)
     {
       if (args->car->type != TINT)
-        error ("* takes only numbers");
+        ERROR ("* takes only numbers");
       if (args->car->value == 0)
         return Nil;
       prod /= args->car->value;
@@ -1395,11 +1422,11 @@ prim_lt (void *root, Obj **env, Obj **list)
 {
   Obj *args = eval_list (root, env, list);
   if (length (args) != 2)
-    error ("malformed <");
+    ERROR ("malformed <");
   Obj *x = args->car;
   Obj *y = args->cdr->car;
   if (x->type != TINT || y->type != TINT)
-    error ("< takes only numbers");
+    ERROR ("< takes only numbers");
   return x->value < y->value ? True : Nil;
 }
 
@@ -1409,11 +1436,11 @@ prim_le (void *root, Obj **env, Obj **list)
 {
   Obj *args = eval_list (root, env, list);
   if (length (args) != 2)
-    error ("malformed <e");
+    ERROR ("malformed <e");
   Obj *x = args->car;
   Obj *y = args->cdr->car;
   if (x->type != TINT || y->type != TINT)
-    error ("< takes only numbers");
+    ERROR ("< takes only numbers");
   return x->value <= y->value ? True : Nil;
 }
 
@@ -1422,13 +1449,13 @@ handle_function (void *root, Obj **env, Obj **list, int type)
 {
   if ((*list)->type != TCELL || !is_list ((*list)->car)
       || (*list)->cdr->type != TCELL)
-    error ("Malformed lambda");
+    ERROR ("Malformed lambda");
   Obj *p = (*list)->car;
   for (; p->type == TCELL; p = p->cdr)
     if (p->car->type != TSYMBOL)
-      error ("Parameter must be a symbol");
+      ERROR ("Parameter must be a symbol");
   if (p != Nil && p->type != TSYMBOL)
-    error ("Parameter must be a symbol");
+    ERROR ("Parameter must be a symbol");
   DEFINE2 (params, body);
   *params = (*list)->car;
   *body = (*list)->cdr;
@@ -1446,7 +1473,7 @@ static Obj *
 handle_defun (void *root, Obj **env, Obj **list, int type)
 {
   if ((*list)->car->type != TSYMBOL || (*list)->cdr->type != TCELL)
-    error ("Malformed defun");
+    ERROR ("Malformed defun");
   DEFINE3 (fn, sym, rest);
   *sym = (*list)->car;
   *rest = (*list)->cdr;
@@ -1467,7 +1494,7 @@ static Obj *
 prim_define (void *root, Obj **env, Obj **list)
 {
   if (length (*list) != 2 || (*list)->car->type != TSYMBOL)
-    error ("Malformed define");
+    ERROR ("Malformed define");
   DEFINE2 (sym, value);
   *sym = (*list)->car;
   *value = (*list)->cdr->car;
@@ -1488,7 +1515,7 @@ static Obj *
 prim_macroexpand (void *root, Obj **env, Obj **list)
 {
   if (length (*list) != 1)
-    error ("Malformed macroexpand");
+    ERROR ("Malformed macroexpand");
   DEFINE1 (body);
   *body = (*list)->car;
   return macroexpand (root, env, body);
@@ -1510,7 +1537,7 @@ static Obj *
 prim_if (void *root, Obj **env, Obj **list)
 {
   if (length (*list) < 2)
-    error ("Malformed if");
+    ERROR ("Malformed if");
   DEFINE3 (cond, then, els);
   *cond = (*list)->car;
   *cond = eval (root, env, cond);
@@ -1528,12 +1555,12 @@ static Obj *
 prim_num_eq (void *root, Obj **env, Obj **list)
 {
   if (length (*list) != 2)
-    error ("Malformed =");
+    ERROR ("Malformed =");
   Obj *values = eval_list (root, env, list);
   Obj *x = values->car;
   Obj *y = values->cdr->car;
   if (x->type != TINT || y->type != TINT)
-    error ("= only takes numbers");
+    ERROR ("= only takes numbers");
   return x->value == y->value ? True : Nil;
 }
 
@@ -1542,7 +1569,7 @@ static Obj *
 prim_eq (void *root, Obj **env, Obj **list)
 {
   if (length (*list) != 2)
-    error ("Malformed eq");
+    ERROR ("Malformed eq");
   Obj *values = eval_list (root, env, list);
   return values->car == values->cdr->car ? True : Nil;
 }
@@ -1610,14 +1637,14 @@ main (int argc, char **argv)
   // Debug flags
   debug_gc = getEnvFlag ("MINILISP_DEBUG_GC");
   always_gc = getEnvFlag ("MINILISP_ALWAYS_GC");
-  if (argc >= 1 && !strcmp (argv[1], "--version"))
+  if (argc > 1 && !strcmp (argv[1], "--version"))
     {
       printf ("%s git %s: (minilisp improved by Basile Starynkevitch)\n",
               argv[0], short_git);
       printf ("\t see bstarynk/minilisp on github.com\n");
       exit (0);
     }
-  else if (argc >= 1 && !strcmp (argv[1], "--help"))
+  else if (argc > 1 && !strcmp (argv[1], "--help"))
     {
       printf ("%s usage (minilisp improved by Basile Starynkevitch)\n", argv[0]);
       printf ("\t --help              # this help\n");
@@ -1668,9 +1695,9 @@ main (int argc, char **argv)
       if (!*expr)
         return 0;
       if (*expr == Cparen)
-        error ("Stray close parenthesis");
+        ERROR ("Stray close parenthesis");
       if (*expr == Dot)
-        error ("Stray dot");
+        ERROR ("Stray dot");
       print (eval (root, env, expr));
       printf ("\n");
     }
