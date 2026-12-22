@@ -13,6 +13,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <unistd.h>
+#include <errno.h>
 #include <dlfcn.h>
 #include <unistr.h>
 #include <pthread.h>
@@ -492,8 +494,25 @@ enum
   TCPAREN,
 };
 
-// Typedef for the primitive function
+
 struct Obj;
+struct symbol_st
+{
+  uint32_t sym_hash;
+  uint32_t sym_num;
+};
+
+extern const char **symbol_names;       /* array of strdup-ed strings */
+const char **symbol_names;
+extern uint32_t nb_symbols;     /* counted number of symbols */
+uint32_t nb_symbols;
+extern uint32_t length_symbols; /* allocated length of symbol_names */
+uint32_t length_symbols;
+
+
+static void initialize_symbols (void);
+
+// Typedef for the primitive function
 typedef struct Obj *Primitive (void *root, struct Obj **env, struct Obj **args);
 
 // The object type
@@ -519,8 +538,7 @@ typedef struct Obj
       struct Obj *cdr;
     };
     // Symbol
-    char sym_name[sizeof (intptr_t) - sizeof (uint16_t)];
-    uint16_t sym_hash;
+    struct symbol_st sy;
     // Primitive
     Primitive *fn;
     // Function or Macro
@@ -549,16 +567,16 @@ static Obj *Dot = &(Obj) {.type = TDOT };
 static Obj *Cparen = &(Obj) {.type = TCPAREN };
 
 // The list containing all symbols. Such data structure is traditionally called the "obarray", but I
-// avoid using it as a variable name as this is not an array but a list.
-#pragma message "Symbols is obsolete, should use a Symb_Table"
-static Obj *Symbols;
+// avoid using it as a variable name as this is an array of lists.
+#define SYMB_TABLE_LEN 32
+static Obj *Symb_Table[SYMB_TABLE_LEN];
 
 //======================================================================
 // Memory management
 //======================================================================
 
 // The size of the heap in byte
-#define MEMORY_SIZE (4<<20)     /*was 65536 bytes now 4 megabytes */
+#define MEMORY_SIZE (32<<20)    /*was 65536 bytes now 32 megabytes */
 
 // The pointer pointing to the beginning of the current heap
 static void *memory;
@@ -733,7 +751,8 @@ alloc_semispace ()
 static void
 forward_root_objects (void *root)
 {
-  Symbols = forward (Symbols);
+  for (int ix = 0; ix < SYMB_TABLE_LEN; ix++)
+    Symb_Table[ix] = forward (Symb_Table[ix]);
   for (void **frame = root; frame; frame = *(void ***) frame)
     for (int i = 1; frame[i] != ROOT_END; i++)
       if (frame[i])
@@ -830,11 +849,27 @@ make_symbol (void *root, char *name)
   int l = utf_hash_length (&h, name);
   if (l < 0)
     return Nil;
-  Obj *sym = alloc (root, TSYMBOL, strlen (name) + 1);
-  strcpy (sym->sym_name, name);
-  sym->sym_hash = (typeof (sym->sym_hash)) h;
+  Obj *sym = alloc (root, TSYMBOL, sizeof (struct symbol_st));
+  assert (nb_symbols < length_symbols);
+  if (length_symbols + 3 >= nb_symbols)
+    {
+      uint32_t newlen = (uint32_t) rps_prime_above (5 * nb_symbols / 4 + 3);
+      assert (newlen > length_symbols);
+      const char **newnames = calloc (newlen, sizeof (char *));
+      if (!newnames)
+        ERROR ("failed to reserve %d symbol names", newlen);
+      for (int ix = 0; ix < (int) nb_symbols; ix++)
+        newnames[ix] = symbol_names[ix];
+      free (symbol_names);
+      symbol_names = newnames;
+      length_symbols = newlen;
+    };
+  sym->sy.sym_num = nb_symbols;
+  symbol_names[nb_symbols] = strdup (name);
+  sym->sy.sym_hash = (typeof (sym->sy.sym_hash)) h;
+  nb_symbols++;
   return sym;
-}
+}                               /* end make_symbol */
 
 static Obj *
 make_primitive (void *root, Primitive *fn)
@@ -949,19 +984,27 @@ read_list (void *root)
         }
       *head = cons (root, obj, head);
     }
-}
+}                               /* end read_list */
 
-// May create a new symbol. If there's a symbol with the same name, it will not create a new symbol
-// but return the existing one.
+// May create a new symbol. If there's a symbol with the same name, it
+// will not create a new symbol but return the existing one.
 static Obj *
 intern (void *root, char *name)
 {
-  for (Obj * p = Symbols; p != Nil; p = p->cdr)
-    if (strcmp (name, p->car->sym_name) == 0)
+  if (!name)
+    return Nil;
+  uint32_t h = 0;
+  int ulen = utf_hash_length (&h, name);
+  if (ulen <= 0)
+    ERROR ("invalid name '%s' to intern", name);
+  int syix = h % SYMB_TABLE_LEN;
+  for (Obj * p = Symb_Table[syix]; p && p != Nil; p = p->cdr)
+    if (symbol_names[p->car->sy.sym_num]
+        && strcmp (name, symbol_names[p->car->sy.sym_num]) == 0)
       return p->car;
   DEFINE1 (sym);
   *sym = make_symbol (root, name);
-  Symbols = cons (root, sym, &Symbols);
+  Symb_Table[syix] = cons (root, sym, &Symb_Table[syix]);
   return *sym;
 }
 
@@ -1065,7 +1108,7 @@ print (Obj *obj)
         printf(__VA_ARGS__);                    \
         return
       CASE (TINT, "%d", obj->value);
-      CASE (TSYMBOL, "%s", obj->sym_name);
+      CASE (TSYMBOL, "%s", symbol_names[obj->sy.sym_num]);
       CASE (TPRIMITIVE, "<primitive>");
       CASE (TFUNCTION, "<function>");
       CASE (TMACRO, "<macro>");
@@ -1233,7 +1276,7 @@ eval (void *root, Obj **env, Obj **obj)
         // Variable
         Obj *bind = find (env, *obj);
         if (!bind)
-          ERROR ("Undefined symbol: %s", (*obj)->sym_name);
+          ERROR ("Undefined symbol: %s", symbol_names[(*obj)->sy.sym_num]);
         return bind->cdr;
       }
     case TCELL:
@@ -1309,7 +1352,7 @@ prim_setq (void *root, Obj **env, Obj **list)
   DEFINE2 (bind, value);
   *bind = find (env, (*list)->car);
   if (!*bind)
-    ERROR ("Unbound variable %s", (*list)->car->sym_name);
+    ERROR ("Unbound variable %s", symbol_names[(*list)->car->sy.sym_num]);
   *value = (*list)->cdr->car;
   *value = eval (root, env, value);
   (*bind)->cdr = *value;
@@ -1631,6 +1674,20 @@ getEnvFlag (char *name)
   return val && val[0];
 }
 
+void
+initialize_symbols (void)
+{
+  const size_t inilen = 32;
+  symbol_names = calloc (inilen, sizeof (char *));
+  if (!symbol_names)
+    ERROR ("failed to allocate %zd elements for symbol_names: %s\n",
+           inilen, strerror (errno));
+  nb_symbols = 0;
+  length_symbols = (uint32_t) inilen;
+  if (debug_gc)
+    printf ("allocated symbols table for %d names\n", (int) length_symbols);
+}                               /* end initialize_symbols */
+
 int
 main (int argc, char **argv)
 {
@@ -1664,6 +1721,7 @@ main (int argc, char **argv)
       fprintf (stderr, "%s failed to make backtrace state.\n", argv[0]);
       exit (EXIT_FAILURE);
     };
+
   for (int aix = 1; aix < argc; aix++)
     {
       const char *curarg = argv[aix];
@@ -1674,6 +1732,7 @@ main (int argc, char **argv)
     }
   // Memory allocation
   memory = alloc_semispace ();
+  initialize_symbols ();
   if (debug_gc)
     printf ("%s enables debugging (git %s)\n", argv[0], short_git);
   if (always_gc)
@@ -1681,7 +1740,6 @@ main (int argc, char **argv)
             argv[0], short_git);
   fflush (NULL);
   // Constants and primitives
-  Symbols = Nil;
   void *root = NULL;
   DEFINE2 (env, expr);
   *env = make_env (root, &Nil, &Nil);
