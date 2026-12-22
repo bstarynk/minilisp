@@ -1,4 +1,4 @@
-/* file qish-gc/.indent.pro */
+/* file minilisp/.indent.pro by Basile Starynkevitch in dec 2026 */
 --no-tabs
 --line-length85
 -T FILE
