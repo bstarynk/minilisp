@@ -2,6 +2,7 @@
 // improved in 2026 by Basile Starynkevitch, France
 // <basile@starynkevitch.net>
 
+#define _GNU_SOURCE 1
 #include <assert.h>
 #include <ctype.h>
 #include <stdarg.h>
@@ -12,15 +13,42 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <dlfcn.h>
 #include <unistr.h>
+#include <pthread.h>
+#include <unictype.h>
+#include <backtrace.h>
 
+#ifndef SHORT_GIT
+#error SHORT_GIT should be a string defined in compilation command
+#endif
+
+extern const char short_git[];
+const char short_git[] = SHORT_GIT;
+
+static void error (char *fmt, ...) __attribute__((noreturn, format (printf, 1, 2)));
+#define USE_RPS_BACKTRACE 1
 /// our rps_ functions are copied from github.com/RefPerSys/refpersys-in-c
 extern int64_t rps_prime_of_index (int ix);
 extern int rps_index_of_prime (int64_t n);
 extern int64_t rps_prime_above (int64_t n);
 extern int64_t rps_prime_below (int64_t n);
+extern int rps_print_encoded_string (FILE *outf, const char *str);
+extern pthread_t rps_main_thread_handle;
 
-#define USE_RPS_BACKTRACE 0
+#if USE_RPS_BACKTRACE
+extern struct backtrace_state *rps_backtrace_common_state;
+struct backtrace_state *rps_backtrace_common_state;
+/// nearly copied from Ian Lance Taylor's libbacktrace/print.c
+/// see https://github.com/ianlancetaylor/libbacktrace
+struct rps_print_backtrace_data_st
+{
+  struct backtrace_state *state;
+  FILE *f;
+};
+extern void rps_backtrace_print (struct backtrace_state *state, int skip, FILE *f);
+extern void rps_backtrace_error_cb (void *data, const char *msg, int errnum);
+#endif /* USE_RPS_BACKTRACE */
 
 static
 __attribute ((noreturn))
@@ -33,6 +61,204 @@ __attribute ((noreturn))
   va_end (ap);
   exit (1);
 }
+
+#if USE_RPS_BACKTRACE
+/* Print one level of a backtrace.  */
+
+static int
+rps_printbt_callback (void *data, uintptr_t pc, const char *filename,
+                      int lineno, const char *function)
+{
+  struct rps_print_backtrace_data_st *pdata
+    = (struct rps_print_backtrace_data_st *) data;
+
+  const char *funame = function;
+  char nambuf[80];
+  memset (nambuf, 0, sizeof (nambuf));
+  if (funame)
+    {
+      fprintf (pdata->f, "0x%lx %s\n", (unsigned long) pc, funame);
+    }
+  else                          /* no funame */
+    {
+      Dl_info di;
+      memset (&di, 0, sizeof (di));
+      if (dladdr ((void *) pc, &di))
+        {
+          if (di.dli_sname)
+            {
+              fprintf (pdata->f, "0x%lx @%s+%#lx\n",
+                       (unsigned long) pc, di.dli_sname,
+                       (char *) pc - (char *) di.dli_saddr);
+            }
+          else if (di.dli_fname)
+            {
+              fprintf (pdata->f, "0x%lx @@%s+%#lx\n",
+                       (unsigned long) pc, basename (di.dli_fname),
+                       (char *) pc - (char *) di.dli_fbase);
+            }
+          else
+            fprintf (pdata->f, "0x%lx ?-?\n", (unsigned long) pc);
+        }
+      else
+        fprintf (pdata->f, "0x%lx ???\n", (unsigned long) pc);
+    }
+  if (filename)
+    fprintf (pdata->f, "\t%s:%d\n", basename (filename), lineno);
+  return 0;
+}                               /* end rps_printbt_callback */
+
+/* Print errors to stderr.  */
+
+static void
+rps_errorbt_callback (void *data_
+                      __attribute__((unused)), const char *msg, int errnum)
+{
+  //  struct print_data_BM *pdata = (struct print_data_BM *) data;
+
+  //if (pdata->state->filename != NULL)
+  //  fprintf (stderr, "%s: ", pdata->state->filename);
+  if (errnum > 0)
+    fprintf (stderr, "libbacktrace:: %s (%s)", msg, strerror (errnum));
+  else
+    fprintf (stderr, "libbacktrace: %s", msg);
+  fflush (stderr);
+}                               /* end rps_errorbt_callback   */
+
+void
+rps_backtrace_print (struct backtrace_state *state, int skip, FILE *f)
+{
+  struct rps_print_backtrace_data_st data;
+  memset (&data, 0, sizeof (data));
+  data.state = state;
+  data.f = f;
+  backtrace_full (state, skip + 1, rps_printbt_callback,
+                  rps_errorbt_callback, (void *) &data);
+}                               /* end rps_backtrace_print */
+#endif /*USE_RPS_BACKTRACE */
+
+int
+rps_print_encoded_string (FILE *outf, const char *str)
+{
+  if (!str)
+    return 0;
+  if (!outf)
+    return 0;
+  if (feof (outf))
+    return -1;
+  size_t ln = strlen (str);
+  const char *ends = str + ln;
+  assert (u8_check ((const uint8_t *) str, ln) == NULL);
+  const char *pc = str;
+  const char *nextp = NULL;
+  for (; *pc; pc = nextp)
+    {
+      nextp = NULL;
+      ucs4_t uc = 0;
+      int bylen = u8_mbtouc (&uc, (const uint8_t *) pc, ends - pc);
+      assert (bylen > 0 && bylen <= 6); // UTF8 glyphs need at most six bytes
+      if (bylen > 0)
+        nextp = pc + bylen;
+      switch (uc)
+        {
+        case '\"':
+          if (fputs ("\\\"", outf) < 0)
+            return -1;
+          ln += 2;
+          break;
+        case '\'':
+          if (fputs ("\\'", outf) < 0)
+            return -1;
+          ln += 2;
+          break;
+        case '\\':
+          if (fputs ("\\\\", outf) < 0)
+            return -1;
+          ln += 2;
+          break;
+        case '\n':
+          if (fputs ("\\n", outf) < 0)
+            return -1;
+          ln += 2;
+          break;
+        case '\r':
+          if (fputs ("\\r", outf) < 0)
+            return -1;
+          ln += 2;
+          break;
+        case '\t':
+          if (fputs ("\\t", outf) < 0)
+            return -1;
+          ln += 2;
+          break;
+        case '\v':
+          if (fputs ("\\v", outf) < 0)
+            return -1;
+          ln += 2;
+          break;
+        case '\f':
+          if (fputs ("\\f", outf) < 0)
+            return -1;
+          ln += 2;
+          break;
+        case '\b':
+          if (fputs ("\\b", outf) < 0)
+            return -1;
+          ln += 2;
+          break;
+        case '\e':
+          if (fputs ("\\e", outf) < 0)
+            return -1;
+          ln += 2;
+          break;
+        default:
+          if (uc < 127 && isprint ((char) uc))
+            {
+              if (fputc ((char) uc, outf) < 0)
+                return -1;
+              ln += 1;
+            }
+          else if (uc_is_cntrl (uc))
+            {
+              if ((uc & 0xff) == uc)
+                {
+                  int co = fprintf (outf, "\\x%02x", (int) uc);
+                  if (co < 4)
+                    return -1;
+                  ln += co;
+                }
+              else if ((uc & 0xffff) == uc)
+                {
+                  int co = fprintf (outf, "\\X%04x", (int) uc);
+                  if (co < 6)
+                    return -1;
+                  ln += co;
+                }
+              else
+                {
+                  int co = fprintf (outf, "\\u%06x", (int) uc);
+                  if (co < 8)
+                    return -1;
+                  ln += co;
+                }
+
+            }
+          else                  /* end if uc was a UTF8 control character */
+            {
+              char cbuf[16];
+              memset (cbuf, 0, sizeof (cbuf));
+              assert (bylen > 0 && bylen < (int) sizeof (cbuf));
+              strncpy (cbuf, pc, bylen);
+              int lc = fputs (cbuf, outf);
+              if (lc < 0)
+                return -1;
+              ln += lc;
+            }
+          break;
+        }
+    }
+  return ln;
+}                               /* end rps_print_encoded_string */
 
 // A zero-terminated array of primes, gotten with something similar to :
 //  primesieve  2 32000000000 -p | awk '($1>p+p/10){print $1, ","; p=$1}' | indent | fmt
@@ -77,7 +303,7 @@ rps_prime_of_index (int ix)
     return rps_primes_tab[ix];
   else
     return 0;
-}				/* end rps_prime_of_index */
+}                               /* end rps_prime_of_index */
 
 int
 rps_index_of_prime (int64_t n)
@@ -91,17 +317,17 @@ rps_index_of_prime (int64_t n)
     {
       int md = (lo + hi) / 2;
       if (rps_primes_tab[md] > n)
-	hi = md;
+        hi = md;
       else if (rps_primes_tab[md] == n)
-	return md;
+        return md;
       else
-	lo = md;
+        lo = md;
     };
   for (int ix = lo; ix < hi; ix++)
     if (rps_primes_tab[ix] == n)
       return ix;
   return -1;
-}				/* end rps_index_of_prime */
+}                               /* end rps_index_of_prime */
 
 int64_t
 rps_prime_above (int64_t n)
@@ -111,9 +337,9 @@ rps_prime_above (int64_t n)
     {
       int md = (lo + hi) / 2;
       if (rps_primes_tab[md] > n)
-	hi = md;
+        hi = md;
       else
-	lo = md;
+        lo = md;
     };
   if (hi < (int) rps_nb_primes_in_tab - 1)
     hi++;
@@ -130,7 +356,17 @@ rps_prime_above (int64_t n)
 #endif /* USE_RPS_BACKTRACE */
   fflush (stderr);
   return 0;
-}				/* end rps_prime_above */
+}                               /* end rps_prime_above */
+
+pthread_t rps_main_thread_handle;
+
+void
+rps_backtrace_error_cb (void *data __attribute__((unused)),
+                        const char *msg, int errnum)
+{
+#warning rps_backtrace_error_cb needs a lot of improvement
+  fprintf (stderr, "Minilisp Backtrace Error #%d: %s\n", errnum, msg);
+}
 
 int64_t
 rps_prime_below (int64_t n)
@@ -142,9 +378,9 @@ rps_prime_below (int64_t n)
     {
       int md = (lo + hi) / 2;
       if (rps_primes_tab[md] > n)
-	hi = md;
+        hi = md;
       else
-	lo = md;
+        lo = md;
     };
   if (hi < (int) rps_nb_primes_in_tab - 1)
     hi++;
@@ -161,7 +397,7 @@ rps_prime_below (int64_t n)
   fflush (stderr);
 #endif /*USE_RPS_BACKTRACE */
   return 0;
-}				/* end rps_prime_below */
+}                               /* end rps_prime_below */
 
 
 //======================================================================
@@ -192,8 +428,7 @@ enum
 
 // Typedef for the primitive function
 struct Obj;
-typedef struct Obj *Primitive (void *root, struct Obj **env,
-			       struct Obj **args);
+typedef struct Obj *Primitive (void *root, struct Obj **env, struct Obj **args);
 
 // The object type
 typedef struct Obj
@@ -255,7 +490,7 @@ static Obj *Symbols;
 //======================================================================
 
 // The size of the heap in byte
-#define MEMORY_SIZE (1<<20)	/*was 65536 */
+#define MEMORY_SIZE (1<<20)     /*was 65536 */
 
 // The pointer pointing to the beginning of the current heap
 static void *memory;
@@ -420,7 +655,7 @@ static void *
 alloc_semispace ()
 {
   return mmap (NULL, MEMORY_SIZE, PROT_READ | PROT_WRITE,
-	       MAP_PRIVATE | MAP_ANON, -1, 0);
+               MAP_PRIVATE | MAP_ANON, -1, 0);
 }
 
 // Copies the root objects.
@@ -431,7 +666,7 @@ forward_root_objects (void *root)
   for (void **frame = root; frame; frame = *(void ***) frame)
     for (int i = 1; frame[i] != ROOT_END; i++)
       if (frame[i])
-	frame[i] = forward (frame[i]);
+        frame[i] = forward (frame[i]);
 }
 
 // Implements Cheney's copying garbage collection algorithm.
@@ -458,29 +693,29 @@ gc (void *root)
   while (scan1 < scan2)
     {
       switch (scan1->type)
-	{
-	case TINT:
-	case TSYMBOL:
-	case TPRIMITIVE:
-	  // Any of the above types does not contain a pointer to a GC-managed object.
-	  break;
-	case TCELL:
-	  scan1->car = forward (scan1->car);
-	  scan1->cdr = forward (scan1->cdr);
-	  break;
-	case TFUNCTION:
-	case TMACRO:
-	  scan1->params = forward (scan1->params);
-	  scan1->body = forward (scan1->body);
-	  scan1->env = forward (scan1->env);
-	  break;
-	case TENV:
-	  scan1->vars = forward (scan1->vars);
-	  scan1->up = forward (scan1->up);
-	  break;
-	default:
-	  error ("Bug: copy: unknown type %d", scan1->type);
-	}
+        {
+        case TINT:
+        case TSYMBOL:
+        case TPRIMITIVE:
+          // Any of the above types does not contain a pointer to a GC-managed object.
+          break;
+        case TCELL:
+          scan1->car = forward (scan1->car);
+          scan1->cdr = forward (scan1->cdr);
+          break;
+        case TFUNCTION:
+        case TMACRO:
+          scan1->params = forward (scan1->params);
+          scan1->body = forward (scan1->body);
+          scan1->env = forward (scan1->env);
+          break;
+        case TENV:
+          scan1->vars = forward (scan1->vars);
+          scan1->up = forward (scan1->up);
+          break;
+        default:
+          error ("Bug: copy: unknown type %d", scan1->type);
+        }
       scan1 = (Obj *) ((uint8_t *) scan1 + scan1->size);
     }
 
@@ -490,7 +725,7 @@ gc (void *root)
   mem_nused = (size_t) ((uint8_t *) scan1 - (uint8_t *) memory);
   if (debug_gc)
     fprintf (stderr, "GC: %zu bytes out of %zu bytes copied.\n", mem_nused,
-	     old_nused);
+             old_nused);
   gc_running = false;
 }
 
@@ -602,13 +837,13 @@ skip_line (void)
     {
       int c = getchar ();
       if (c == EOF || c == '\n')
-	return;
+        return;
       if (c == '\r')
-	{
-	  if (peek () == '\n')
-	    getchar ();
-	  return;
-	}
+        {
+          if (peek () == '\n')
+            getchar ();
+          return;
+        }
     }
 }
 
@@ -622,18 +857,18 @@ read_list (void *root)
     {
       *obj = read_expr (root);
       if (!*obj)
-	error ("Unclosed parenthesis");
+        error ("Unclosed parenthesis");
       if (*obj == Cparen)
-	return reverse (*head);
+        return reverse (*head);
       if (*obj == Dot)
-	{
-	  *last = read_expr (root);
-	  if (read_expr (root) != Cparen)
-	    error ("Closed parenthesis expected after dot");
-	  Obj *ret = reverse (*head);
-	  (*head)->cdr = *last;
-	  return ret;
-	}
+        {
+          *last = read_expr (root);
+          if (read_expr (root) != Cparen)
+            error ("Closed parenthesis expected after dot");
+          Obj *ret = reverse (*head);
+          (*head)->cdr = *last;
+          return ret;
+        }
       *head = cons (root, obj, head);
     }
 }
@@ -682,7 +917,7 @@ read_symbol (void *root, char c)
   while (isalnum (peek ()) || strchr (symbol_chars, peek ()))
     {
       if (SYMBOL_MAX_LEN <= len)
-	error ("Symbol name too long");
+        error ("Symbol name too long");
       buf[len++] = getchar ();
     }
   buf[len] = '\0';
@@ -696,28 +931,28 @@ read_expr (void *root)
     {
       int c = getchar ();
       if (c == ' ' || c == '\n' || c == '\r' || c == '\t')
-	continue;
+        continue;
       if (c == EOF)
-	return NULL;
+        return NULL;
       if (c == ';')
-	{
-	  skip_line ();
-	  continue;
-	}
+        {
+          skip_line ();
+          continue;
+        }
       if (c == '(')
-	return read_list (root);
+        return read_list (root);
       if (c == ')')
-	return Cparen;
+        return Cparen;
       if (c == '.')
-	return Dot;
+        return Dot;
       if (c == '\'')
-	return read_quote (root);
+        return read_quote (root);
       if (isdigit (c))
-	return make_int (root, read_number (c - '0'));
+        return make_int (root, read_number (c - '0'));
       if (c == '-' && isdigit (peek ()))
-	return make_int (root, -read_number (0));
+        return make_int (root, -read_number (0));
       if (isalpha (c) || strchr (symbol_chars, c))
-	return read_symbol (root, c);
+        return read_symbol (root, c);
       error ("Don't know how to handle %c", c);
     }
 }
@@ -731,19 +966,19 @@ print (Obj *obj)
     case TCELL:
       printf ("(");
       for (;;)
-	{
-	  print (obj->car);
-	  if (obj->cdr == Nil)
-	    break;
-	  if (obj->cdr->type != TCELL)
-	    {
-	      printf (" . ");
-	      print (obj->cdr);
-	      break;
-	    }
-	  printf (" ");
-	  obj = obj->cdr;
-	}
+        {
+          print (obj->car);
+          if (obj->cdr == Nil)
+            break;
+          if (obj->cdr->type != TCELL)
+            {
+              printf (" . ");
+              print (obj->cdr);
+              break;
+            }
+          printf (" ");
+          obj = obj->cdr;
+        }
       printf (")");
       return;
 
@@ -799,7 +1034,7 @@ push_env (void *root, Obj **env, Obj **vars, Obj **vals)
   for (; (*vars)->type == TCELL; *vars = (*vars)->cdr, *vals = (*vals)->cdr)
     {
       if ((*vals)->type != TCELL)
-	error ("Cannot apply function: number of argument does not match");
+        error ("Cannot apply function: number of argument does not match");
       *sym = (*vars)->car;
       *val = (*vals)->car;
       *map = acons (root, sym, val, map);
@@ -844,8 +1079,7 @@ is_list (Obj *obj)
 }
 
 static Obj *
-apply_func (void *root, Obj **env
-	    __attribute__((unused)), Obj **fn, Obj **args)
+apply_func (void *root, Obj **env __attribute__((unused)), Obj **fn, Obj **args)
 {
   DEFINE3 (params, newenv, body);
   *params = (*fn)->params;
@@ -879,11 +1113,11 @@ find (Obj **env, Obj *sym)
   for (Obj * p = *env; p != Nil; p = p->up)
     {
       for (Obj * cell = p->vars; cell != Nil; cell = cell->cdr)
-	{
-	  Obj *bind = cell->car;
-	  if (sym == bind->car)
-	    return bind;
-	}
+        {
+          Obj *bind = cell->car;
+          if (sym == bind->car)
+            return bind;
+        }
     }
   return NULL;
 }
@@ -918,25 +1152,25 @@ eval (void *root, Obj **env, Obj **obj)
       return *obj;
     case TSYMBOL:
       {
-	// Variable
-	Obj *bind = find (env, *obj);
-	if (!bind)
-	  error ("Undefined symbol: %s", (*obj)->name);
-	return bind->cdr;
+        // Variable
+        Obj *bind = find (env, *obj);
+        if (!bind)
+          error ("Undefined symbol: %s", (*obj)->name);
+        return bind->cdr;
       }
     case TCELL:
       {
-	// Function application form
-	DEFINE3 (fn, expanded, args);
-	*expanded = macroexpand (root, env, obj);
-	if (*expanded != *obj)
-	  return eval (root, env, expanded);
-	*fn = (*obj)->car;
-	*fn = eval (root, env, fn);
-	*args = (*obj)->cdr;
-	if ((*fn)->type != TPRIMITIVE && (*fn)->type != TFUNCTION)
-	  error ("The head of a list must be a function");
-	return apply (root, env, fn, args);
+        // Function application form
+        DEFINE3 (fn, expanded, args);
+        *expanded = macroexpand (root, env, obj);
+        if (*expanded != *obj)
+          return eval (root, env, expanded);
+        *fn = (*obj)->car;
+        *fn = eval (root, env, fn);
+        *args = (*obj)->cdr;
+        if ((*fn)->type != TPRIMITIVE && (*fn)->type != TFUNCTION)
+          error ("The head of a list must be a function");
+        return apply (root, env, fn, args);
       }
     default:
       error ("Bug: eval: Unknown tag type: %d", (*obj)->type);
@@ -950,7 +1184,7 @@ eval (void *root, Obj **env, Obj **obj)
 // 'expr
 static Obj *
 prim_quote (void *root __attribute__((unused)),
-	    Obj **env __attribute__((unused)), Obj **list)
+            Obj **env __attribute__((unused)), Obj **list)
 {
   if (length (*list) != 1)
     error ("Malformed quote");
@@ -1035,12 +1269,12 @@ prim_while (void *root, Obj **env, Obj **list)
 // (gensym)
 static Obj *
 prim_gensym (void *root, Obj **env __attribute__((unused)),
-	     Obj **list __attribute__((unused)))
+             Obj **list __attribute__((unused)))
 {
   static int count = 0;
-  char buf[16];
+  char buf[32];
   memset (buf, 0, sizeof (buf));
-  snprintf (buf, sizeof (buf), "G__%d", count++);
+  snprintf (buf, sizeof (buf), "minilisp-gensym-%d", count++);
   return make_symbol (root, buf);
 }
 
@@ -1049,11 +1283,10 @@ static Obj *
 prim_plus (void *root, Obj **env, Obj **list)
 {
   int sum = 0;
-  for (Obj * args = eval_list (root, env, list); args != Nil;
-       args = args->cdr)
+  for (Obj * args = eval_list (root, env, list); args != Nil; args = args->cdr)
     {
       if (args->car->type != TINT)
-	error ("+ takes only numbers");
+        error ("+ takes only numbers");
       sum += args->car->value;
     }
   return make_int (root, sum);
@@ -1080,11 +1313,10 @@ static Obj *
 prim_mult (void *root, Obj **env, Obj **list)
 {
   int prod = 1;
-  for (Obj * args = eval_list (root, env, list); args != Nil;
-       args = args->cdr)
+  for (Obj * args = eval_list (root, env, list); args != Nil; args = args->cdr)
     {
       if (args->car->type != TINT)
-	error ("* takes only numbers");
+        error ("* takes only numbers");
       prod *= args->car->value;
     }
   return make_int (root, prod);
@@ -1095,13 +1327,12 @@ static Obj *
 prim_div (void *root, Obj **env, Obj **list)
 {
   int prod = 1;
-  for (Obj * args = eval_list (root, env, list); args != Nil;
-       args = args->cdr)
+  for (Obj * args = eval_list (root, env, list); args != Nil; args = args->cdr)
     {
       if (args->car->type != TINT)
-	error ("* takes only numbers");
+        error ("* takes only numbers");
       if (args->car->value == 0)
-	return Nil;
+        return Nil;
       prod /= args->car->value;
     }
   return make_int (root, prod);
@@ -1326,10 +1557,25 @@ int
 main (int argc, char **argv)
 {
 #warning should handle argc/argv for --help and --version
+  if (argc >= 1 && !strcmp (argv[1], "--version"))
+    {
+      printf ("%s git %s: (minilisp improved by Basile Starynkevitch)\n",
+              argv[0], short_git);
+      printf ("\t see bstarynk/minilisp on github.com\n");
+      exit (0);
+    }
   // Debug flags
   debug_gc = getEnvFlag ("MINILISP_DEBUG_GC");
   always_gc = getEnvFlag ("MINILISP_ALWAYS_GC");
-
+  rps_main_thread_handle = pthread_self ();
+  pthread_setname_np (rps_main_thread_handle, "mainth");
+  rps_backtrace_common_state =
+    backtrace_create_state (argv[0], (int) true, rps_backtrace_error_cb, NULL);
+  if (!rps_backtrace_common_state)
+    {
+      fprintf (stderr, "%s failed to make backtrace state.\n", argv[0]);
+      exit (EXIT_FAILURE);
+    };
   // Memory allocation
   memory = alloc_semispace ();
 
@@ -1346,11 +1592,11 @@ main (int argc, char **argv)
     {
       *expr = read_expr (root);
       if (!*expr)
-	return 0;
+        return 0;
       if (*expr == Cparen)
-	error ("Stray close parenthesis");
+        error ("Stray close parenthesis");
       if (*expr == Dot)
-	error ("Stray dot");
+        error ("Stray dot");
       print (eval (root, env, expr));
       printf ("\n");
     }

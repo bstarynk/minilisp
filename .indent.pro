@@ -1,0 +1,12 @@
+/* file qish-gc/.indent.pro */
+--no-tabs
+--line-length85
+-T FILE
+-T pthread_mutex_t
+-T int32_t
+-T uint32_t
+-T int64_t
+-T uint64_t
+-T inptr_t
+-T uintptr_t
+-T Primitive
