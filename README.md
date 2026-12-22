@@ -1,7 +1,7 @@
 MiniLisp
 ========
 
-One day I wanted to see what I can do with 1k lines of C and
+One day I wanted to see what I can do with 2k lines of C and
 decided to write a Lisp interpreter. That turned to be a
 fun weekend project, and the outcome is a mini lisp implementation
 that supports
@@ -16,9 +16,9 @@ that supports
 - a macro system,
 - and a copying garbage collector.
 
-All those in 1000 lines of C. I didn't sacrifice readability for size.
-The code is in my opinion heavily commented to help the reader understand
-how all these features work.
+All those in less than 2000 lines of C. I didn't sacrifice readability
+for size.  The code is in my opinion heavily commented to help the
+reader understand how all these features work.
 
 Compile
 -------
@@ -244,3 +244,6 @@ proceed to the master branch, to understand the code step by step.
 The nogc branch is available at
 [nogc](https://github.com/rui314/minilisp/tree/nogc). The original is available
 at [master](https://github.com/rui314/minilisp).
+
+## Notice
+Basile Starynkevitch improved this on https://github.com/bstarynk/minilisp/
