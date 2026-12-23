@@ -2,6 +2,7 @@
 --no-tabs
 --line-length85
 -T FILE
+-T Obj
 -T pthread_mutex_t
 -T int32_t
 -T uint32_t
