@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdalign.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -44,6 +45,8 @@ extern pthread_t rps_main_thread_handle;
 // it is not null
 extern int utf_hash_length (uint32_t *phash, const char *str);
 
+extern const char *prog_getarg (int rank);
+extern int prog_argcount (void);
 #if USE_RPS_BACKTRACE
 extern struct backtrace_state *rps_backtrace_common_state;
 struct backtrace_state *rps_backtrace_common_state;
@@ -561,10 +564,17 @@ typedef struct Obj
 } Obj;
 
 // Constants
-static Obj *True = &(Obj) {.type = TTRUE };
-static Obj *Nil = &(Obj) {.type = TNIL };
-static Obj *Dot = &(Obj) {.type = TDOT };
-static Obj *Cparen = &(Obj) {.type = TCPAREN };
+static Obj *True = &(Obj)
+{.type = TTRUE };
+
+static Obj *Nil = &(Obj)
+{.type = TNIL };
+
+static Obj *Dot = &(Obj)
+{.type = TDOT };
+
+static Obj *Cparen = &(Obj)
+{.type = TCPAREN };
 
 // The list containing all symbols. Such data structure is traditionally called the "obarray", but I
 // avoid using it as a variable name as this is an array of lists.
@@ -645,7 +655,7 @@ static void gc (void *root);
     Obj **var4 = (Obj **)(root_ADD_ROOT_ + 4)
 
 
-extern struct Obj *make_env (void *root, Obj ** vars, Obj ** up);
+extern struct Obj *make_env (void *root, Obj **vars, Obj **up);
 
 // Round up the given value to a multiple of size. Size must be a power of 2. It adds size - 1
 // first, then zero-ing the least significant bits to make the result a multiple of size. I know
@@ -851,10 +861,11 @@ make_symbol (void *root, char *name)
     return Nil;
   Obj *sym = alloc (root, TSYMBOL, sizeof (struct symbol_st));
   assert (nb_symbols < length_symbols);
-  if (length_symbols + 3 >= nb_symbols)
+  if (nb_symbols + 3 > length_symbols)
     {
       uint32_t newlen = (uint32_t) rps_prime_above (5 * nb_symbols / 4 + 3);
       assert (newlen > length_symbols);
+      assert (newlen > nb_symbols);
       const char **newnames = calloc (newlen, sizeof (char *));
       if (!newnames)
         ERROR ("failed to reserve %d symbol names", newlen);
@@ -917,13 +928,13 @@ acons (void *root, Obj **x, Obj **y, Obj **a)
 #define SYMBOL_MAX_LEN 200
 const char symbol_chars[] = "~!@#$%^&*-_=+:/?<>";
 
-static Obj *read_expr (void *root);
+static Obj *read_expr (void *root, FILE *f);
 
 static int
-peek (void)
+peek (FILE *f)
 {
-  int c = getchar ();
-  ungetc (c, stdin);
+  int c = fgetc (f);
+  ungetc (c, f);
   return c;
 }
 
@@ -944,16 +955,16 @@ reverse (Obj *p)
 
 // Skips the input until newline is found. Newline is one of \r, \r\n or \n.
 static void
-skip_line (void)
+skip_line (FILE *f)
 {
   for (;;)
     {
-      int c = getchar ();
+      int c = fgetc (f);
       if (c == EOF || c == '\n')
         return;
       if (c == '\r')
         {
-          if (peek () == '\n')
+          if (peek (f) == '\n')
             getchar ();
           return;
         }
@@ -962,21 +973,21 @@ skip_line (void)
 
 // Reads a list. Note that '(' has already been read.
 static Obj *
-read_list (void *root)
+read_list (void *root, FILE *f)
 {
   DEFINE3 (obj, head, last);
   *head = Nil;
   for (;;)
     {
-      *obj = read_expr (root);
+      *obj = read_expr (root, f);
       if (!*obj)
         ERROR ("Unclosed parenthesis");
       if (*obj == Cparen)
         return reverse (*head);
       if (*obj == Dot)
         {
-          *last = read_expr (root);
-          if (read_expr (root) != Cparen)
+          *last = read_expr (root, f);
+          if (read_expr (root, stdin) != Cparen)
             ERROR ("Closed parenthesis expected after dot");
           Obj *ret = reverse (*head);
           (*head)->cdr = *last;
@@ -998,7 +1009,7 @@ intern (void *root, char *name)
   if (ulen <= 0)
     ERROR ("invalid name '%s' to intern", name);
   int syix = h % SYMB_TABLE_LEN;
-  for (Obj * p = Symb_Table[syix]; p && p != Nil; p = p->cdr)
+  for (Obj *p = Symb_Table[syix]; p && p != Nil; p = p->cdr)
     if (symbol_names[p->car->sy.sym_num]
         && strcmp (name, symbol_names[p->car->sy.sym_num]) == 0)
       return p->car;
@@ -1010,32 +1021,32 @@ intern (void *root, char *name)
 
 // Reader macro ' (single quote). It reads an expression and returns (quote <expr>).
 static Obj *
-read_quote (void *root)
+read_quote (void *root, FILE *f)
 {
   DEFINE2 (sym, tmp);
   *sym = intern (root, "quote");
-  *tmp = read_expr (root);
+  *tmp = read_expr (root, f);
   *tmp = cons (root, tmp, &Nil);
   *tmp = cons (root, sym, tmp);
   return *tmp;
 }
 
 static int
-read_number (int val)
+read_number (int val, FILE *f)
 {
-  while (isdigit (peek ()))
-    val = val * 10 + (getchar () - '0');
+  while (isdigit (peek (f)))
+    val = val * 10 + (fgetc (f) - '0');
   return val;
 }
 
 static Obj *
-read_symbol (void *root, char c)
+read_symbol (void *root, char c, FILE *f)
 {
   char buf[SYMBOL_MAX_LEN + 1];
   memset (buf, 0, sizeof (buf));
   buf[0] = c;
   int len = 1;
-  while (isalnum (peek ()) || strchr (symbol_chars, peek ()))
+  while (isalnum (peek (f)) || strchr (symbol_chars, peek (f)))
     {
       if (SYMBOL_MAX_LEN <= len)
         ERROR ("Symbol name too long");
@@ -1046,34 +1057,34 @@ read_symbol (void *root, char c)
 }
 
 static Obj *
-read_expr (void *root)
+read_expr (void *root, FILE *f)
 {
   for (;;)
     {
-      int c = getchar ();
+      int c = fgetc (f);
       if (c == ' ' || c == '\n' || c == '\r' || c == '\t')
         continue;
       if (c == EOF)
         return NULL;
       if (c == ';')
         {
-          skip_line ();
+          skip_line (f);
           continue;
         }
       if (c == '(')
-        return read_list (root);
+        return read_list (root, f);
       if (c == ')')
         return Cparen;
       if (c == '.')
         return Dot;
       if (c == '\'')
-        return read_quote (root);
+        return read_quote (root, f);
       if (isdigit (c))
-        return make_int (root, read_number (c - '0'));
-      if (c == '-' && isdigit (peek ()))
-        return make_int (root, -read_number (0));
+        return make_int (root, read_number (c - '0', f));
+      if (c == '-' && isdigit (peek (f)))
+        return make_int (root, -read_number (0, f));
       if (isalpha (c) || strchr (symbol_chars, c))
-        return read_symbol (root, c);
+        return read_symbol (root, c, f);
       ERROR ("Don't know how to handle %c", c);
     }
 }
@@ -1135,7 +1146,7 @@ length (Obj *list)
 // Evaluator
 //======================================================================
 
-static Obj *eval (void *root, Obj ** env, Obj ** obj);
+static Obj *eval (void *root, Obj **env, Obj **obj);
 
 static void
 add_variable (void *root, Obj **env, Obj **sym, Obj **val)
@@ -1231,9 +1242,9 @@ apply (void *root, Obj **env, Obj **fn, Obj **args)
 static Obj *
 find (Obj **env, Obj *sym)
 {
-  for (Obj * p = *env; p != Nil; p = p->up)
+  for (Obj *p = *env; p != Nil; p = p->up)
     {
-      for (Obj * cell = p->vars; cell != Nil; cell = cell->cdr)
+      for (Obj *cell = p->vars; cell != Nil; cell = cell->cdr)
         {
           Obj *bind = cell->car;
           if (sym == bind->car)
@@ -1404,7 +1415,7 @@ static Obj *
 prim_plus (void *root, Obj **env, Obj **list)
 {
   int sum = 0;
-  for (Obj * args = eval_list (root, env, list); args != Nil; args = args->cdr)
+  for (Obj *args = eval_list (root, env, list); args != Nil; args = args->cdr)
     {
       if (args->car->type != TINT)
         ERROR ("+ takes only numbers");
@@ -1418,13 +1429,13 @@ static Obj *
 prim_minus (void *root, Obj **env, Obj **list)
 {
   Obj *args = eval_list (root, env, list);
-  for (Obj * p = args; p != Nil; p = p->cdr)
+  for (Obj *p = args; p != Nil; p = p->cdr)
     if (p->car->type != TINT)
       ERROR ("- takes only numbers");
   if (args->cdr == Nil)
     return make_int (root, -args->car->value);
   int r = args->car->value;
-  for (Obj * p = args->cdr; p != Nil; p = p->cdr)
+  for (Obj *p = args->cdr; p != Nil; p = p->cdr)
     r -= p->car->value;
   return make_int (root, r);
 }
@@ -1434,7 +1445,7 @@ static Obj *
 prim_mult (void *root, Obj **env, Obj **list)
 {
   int prod = 1;
-  for (Obj * args = eval_list (root, env, list); args != Nil; args = args->cdr)
+  for (Obj *args = eval_list (root, env, list); args != Nil; args = args->cdr)
     {
       if (args->car->type != TINT)
         ERROR ("* takes only numbers");
@@ -1448,7 +1459,7 @@ static Obj *
 prim_div (void *root, Obj **env, Obj **list)
 {
   int prod = 1;
-  for (Obj * args = eval_list (root, env, list); args != Nil; args = args->cdr)
+  for (Obj *args = eval_list (root, env, list); args != Nil; args = args->cdr)
     {
       if (args->car->type != TINT)
         ERROR ("* takes only numbers");
@@ -1688,9 +1699,30 @@ initialize_symbols (void)
     printf ("allocated symbols table for %d names\n", (int) length_symbols);
 }                               /* end initialize_symbols */
 
+static int prog_argc;
+static char **prog_argv;
+
+const char *
+prog_getarg (int rank)
+{
+  if (rank < 0)
+    rank += prog_argc;
+  if (rank >= 0 && rank < prog_argc)
+    return prog_argv[rank];
+  return NULL;
+}
+
+int
+prog_argcount (void)
+{
+  return prog_argc;
+}
+
 int
 main (int argc, char **argv)
 {
+  prog_argc = argc;
+  prog_argv = argv;
   // Debug flags
   debug_gc = getEnvFlag ("MINILISP_DEBUG_GC");
   always_gc = getEnvFlag ("MINILISP_ALWAYS_GC");
@@ -1734,7 +1766,10 @@ main (int argc, char **argv)
   memory = alloc_semispace ();
   initialize_symbols ();
   if (debug_gc)
-    printf ("%s enables debugging (git %s)\n", argv[0], short_git);
+    {
+      printf ("%s enables debugging (git %s)\n", argv[0], short_git);
+      printf ("\t sizeof(Obj)=%zd alignof(Obj)=%zd\n", sizeof (Obj), alignof (Obj));
+    }
   if (always_gc)
     printf ("%s with always run the garbage collector (git %s)\n",
             argv[0], short_git);
@@ -1749,7 +1784,7 @@ main (int argc, char **argv)
   // The main loop
   for (;;)
     {
-      *expr = read_expr (root);
+      *expr = read_expr (root, stdin);
       if (!*expr)
         return 0;
       if (*expr == Cparen)
