@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdio_ext.h>
 #include <stdlib.h>
 #include <stdalign.h>
 #include <string.h>
@@ -481,6 +482,7 @@ enum
   // Regular objects visible from the user
   TINT = 1,
   TCELL,
+  TSTRING,
   TSYMBOL,
   TPRIMITIVE,
   TFUNCTION,
@@ -533,13 +535,15 @@ typedef struct Obj
   union
   {
     // Int
-    int value;
+    intptr_t value;
     // Cell
     struct
     {
       struct Obj *car;
       struct Obj *cdr;
     };
+    // String
+    const char str[sizeof(void*)];
     // Symbol
     struct symbol_st sy;
     // Primitive
@@ -796,6 +800,7 @@ gc (void *root)
         {
         case TINT:
         case TSYMBOL:
+        case TSTRING:
         case TPRIMITIVE:
           // Any of the above types does not contain a pointer to a GC-managed object.
           break;
@@ -834,9 +839,9 @@ gc (void *root)
 //======================================================================
 
 static Obj *
-make_int (void *root, int value)
+make_int (void *root, intptr_t value)
 {
-  Obj *r = alloc (root, TINT, sizeof (int));
+  Obj *r = alloc (root, TINT, sizeof (intptr_t));
   r->value = value;
   return r;
 }
@@ -929,6 +934,7 @@ acons (void *root, Obj **x, Obj **y, Obj **a)
 const char symbol_chars[] = "~!@#$%^&*-_=+:/?<>";
 
 static Obj *read_expr (void *root, FILE *f);
+static Obj *read_string (void *root, FILE *f);
 
 static int
 peek (FILE *f)
@@ -1023,6 +1029,7 @@ intern (void *root, char *name)
 static Obj *
 read_quote (void *root, FILE *f)
 {
+  assert (f && __freadable(f));
   DEFINE2 (sym, tmp);
   *sym = intern (root, "quote");
   *tmp = read_expr (root, f);
@@ -1034,6 +1041,7 @@ read_quote (void *root, FILE *f)
 static int
 read_number (int val, FILE *f)
 {
+  assert (f && __freadable(f));
   while (isdigit (peek (f)))
     val = val * 10 + (fgetc (f) - '0');
   return val;
@@ -1042,6 +1050,7 @@ read_number (int val, FILE *f)
 static Obj *
 read_symbol (void *root, char c, FILE *f)
 {
+  assert (f && __freadable(f));
   char buf[SYMBOL_MAX_LEN + 1];
   memset (buf, 0, sizeof (buf));
   buf[0] = c;
@@ -1059,6 +1068,7 @@ read_symbol (void *root, char c, FILE *f)
 static Obj *
 read_expr (void *root, FILE *f)
 {
+  assert (f && __freadable(f));
   for (;;)
     {
       int c = fgetc (f);
@@ -1085,41 +1095,63 @@ read_expr (void *root, FILE *f)
         return make_int (root, -read_number (0, f));
       if (isalpha (c) || strchr (symbol_chars, c))
         return read_symbol (root, c, f);
+      if (c == '\"')
+        return read_string (root, f);
       ERROR ("Don't know how to handle %c", c);
     }
 }
 
+static Obj *
+read_string (void *root, FILE *f)
+{
+  assert (f && __freadable(f));
+  const int smallsiz = 256;
+  char smallbuf[smallsiz];
+  memset (smallbuf, 0, sizeof(smallbuf));
+  char *buf = smallbuf;
+  size_t bsiz = smallsiz;
+  ERROR("unimplemented read_string");
+#warning read_string not implemented
+  while (!feof(f)) {
+  };
+} /* end read_string */
+
 // Prints the given object.
 static void
-print (Obj *obj)
+print (Obj *obj, FILE*f)
 {
   switch (obj->type)
     {
     case TCELL:
-      printf ("(");
+      fprintf (f, "(");
       for (;;)
         {
-          print (obj->car);
+          print (obj->car, f);
           if (obj->cdr == Nil)
             break;
           if (obj->cdr->type != TCELL)
             {
-              printf (" . ");
-              print (obj->cdr);
+              fprintf (f, " . ");
+              print (obj->cdr, f);
               break;
             }
-          printf (" ");
+          fprintf (f, " ");
           obj = obj->cdr;
         }
-      printf (")");
+      fprintf (f, ")");
       return;
 
 #define CASE(type, ...)                         \
     case type:                                  \
-        printf(__VA_ARGS__);                    \
+      fprintf(f, __VA_ARGS__);                  \
         return
-      CASE (TINT, "%d", obj->value);
+      CASE (TINT, "%ld", (long) obj->value);
       CASE (TSYMBOL, "%s", symbol_names[obj->sy.sym_num]);
+    case TSTRING:
+      fputc('"', f);
+      rps_print_encoded_string(f, obj->str);
+      fputc('"', f);
+      return;
       CASE (TPRIMITIVE, "<primitive>");
       CASE (TFUNCTION, "<function>");
       CASE (TMACRO, "<macro>");
@@ -1406,7 +1438,7 @@ prim_gensym (void *root, Obj **env __attribute__((unused)),
   static int count = 0;
   char buf[32];
   memset (buf, 0, sizeof (buf));
-  snprintf (buf, sizeof (buf), "minilisp-gensym-%d", count++);
+  snprintf (buf, sizeof (buf), "G__%d", count++);
   return make_symbol (root, buf);
 }
 
@@ -1581,8 +1613,9 @@ prim_println (void *root, Obj **env, Obj **list)
 {
   DEFINE1 (tmp);
   *tmp = (*list)->car;
-  print (eval (root, env, tmp));
+  print (eval (root, env, tmp), stdout);
   printf ("\n");
+  fflush (stdout);
   return Nil;
 }
 
@@ -1791,7 +1824,8 @@ main (int argc, char **argv)
         ERROR ("Stray close parenthesis");
       if (*expr == Dot)
         ERROR ("Stray dot");
-      print (eval (root, env, expr));
+      print (eval (root, env, expr), stdout);
       printf ("\n");
+      fflush (NULL);
     }
 }                               /* end main */
