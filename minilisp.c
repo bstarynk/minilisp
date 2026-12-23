@@ -22,6 +22,7 @@
 #include <pthread.h>
 #include <unictype.h>
 #include <backtrace.h>
+#include <gnu/libc-version.h>
 
 #ifndef SHORT_GIT
 #error SHORT_GIT should be a string defined in compilation command
@@ -1764,6 +1765,7 @@ main (int argc, char **argv)
       printf ("%s git %s: (minilisp improved by Basile Starynkevitch)\n",
               argv[0], short_git);
       printf ("\t see bstarynk/minilisp on github.com\n");
+      printf ("\t using GNU libc %s\n", gnu_get_libc_version());
       exit (0);
     }
   else if (argc > 1 && !strcmp (argv[1], "--help"))
