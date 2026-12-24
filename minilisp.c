@@ -1,5 +1,5 @@
 // This software is in the public domain.
-// improved in 2026 by Basile Starynkevitch, France
+// improved in 2026 by Basile Starynkevitch, 92340 Bourg-la-Reine, France
 // <basile@starynkevitch.net>
 
 #define _GNU_SOURCE 1
@@ -42,7 +42,7 @@ extern void warning_at (const char *fun, const char *fil, int lin, char *fmt, ..
   __attribute__((format (printf, 4, 5)));
 #define WARNING(...) warning_at(__FUNCTION__, __FILE__, __LINE__, ##__VA_ARGS__)
 
-#define USE_RPS_BACKTRACE 1
+//#define USE_RPS_BACKTRACE 1
 /// our rps_ functions are copied from github.com/RefPerSys/refpersys-in-c
 extern int64_t rps_prime_of_index (int ix);
 extern int rps_index_of_prime (int64_t n);
@@ -56,7 +56,6 @@ extern int utf_hash_length (uint32_t *phash, const char *str);
 
 extern const char *prog_getarg (int rank);
 extern int prog_argcount (void);
-#if USE_RPS_BACKTRACE
 extern struct backtrace_state *rps_backtrace_common_state;
 struct backtrace_state *rps_backtrace_common_state;
 /// nearly copied from Ian Lance Taylor's libbacktrace/print.c
@@ -68,7 +67,6 @@ struct rps_print_backtrace_data_st
 };
 extern void rps_backtrace_print (struct backtrace_state *state, int skip, FILE *f);
 extern void rps_backtrace_error_cb (void *data, const char *msg, int errnum);
-#endif /* USE_RPS_BACKTRACE */
 
 void
 error_at (const char *fun, const char *fil, int lin, char *fmt, ...)
@@ -80,13 +78,11 @@ error_at (const char *fun, const char *fil, int lin, char *fmt, ...)
   fprintf (stderr, "\n");
   va_end (ap);
   fflush (NULL);
-#if USE_RPS_BACKTRACE
   if (rps_backtrace_common_state && pthread_self () == rps_main_thread_handle)
     {
       rps_backtrace_print (rps_backtrace_common_state, 1, stderr);
       fflush (NULL);
     }
-#endif /*USE_RPS_BACKTRACE */
   exit (1);
 }                               /* end error_at */
 
@@ -100,18 +96,14 @@ warning_at (const char *fun, const char *fil, int lin, char *fmt, ...)
   fprintf (stderr, "\n");
   va_end (ap);
   fflush (NULL);
-#if USE_RPS_BACKTRACE
   if (rps_backtrace_common_state && pthread_self () == rps_main_thread_handle)
     {
       rps_backtrace_print (rps_backtrace_common_state, 1, stderr);
       fflush (NULL);
     }
-#endif /*USE_RPS_BACKTRACE */
 }                               /* end warning_at */
 
-#if USE_RPS_BACKTRACE
 /* Print one level of a backtrace.  */
-
 static int
 rps_printbt_callback (void *data, uintptr_t pc, const char *filename,
                       int lineno, const char *function)
@@ -192,7 +184,7 @@ rps_backtrace_print (struct backtrace_state *state, int skip, FILE *f)
   backtrace_full (state, skip + 1, rps_printbt_callback,
                   rps_errorbt_callback, (void *) &data);
 }                               /* end rps_backtrace_print */
-#endif /*USE_RPS_BACKTRACE */
+
 
 int
 rps_print_encoded_string (FILE *outf, const char *str)
@@ -447,12 +439,10 @@ rps_prime_above (int64_t n)
     if (rps_primes_tab[ix] > n)
       return rps_primes_tab[ix];
   WARNING ("rps_prime_above %ld failure", (long) n);
-#if USE_RPS_BACKTRACE
   if (rps_backtrace_common_state)
     {
       rps_backtrace_print (rps_backtrace_common_state, 1, stderr);
     }
-#endif /* USE_RPS_BACKTRACE */
   fflush (stderr);
   return 0;
 }                               /* end rps_prime_above */
@@ -487,13 +477,11 @@ rps_prime_below (int64_t n)
     if (rps_primes_tab[ix] < n)
       return rps_primes_tab[ix];
   WARNING ("rps_prime_below %ld failure", (long) n);
-#if USE_RPS_BACKTRACE
   if (rps_backtrace_common_state)
     {
       rps_backtrace_print (rps_backtrace_common_state, 1, stderr);
     }
   fflush (stderr);
-#endif /*USE_RPS_BACKTRACE */
   return 0;
 }                               /* end rps_prime_below */
 
@@ -1832,19 +1820,40 @@ prim_mult (void *root, Obj **env, Obj **list)
 static Obj *
 prim_div (void *root, Obj **env, Obj **list)
 {
-  int prod = 1;
+  int quo = 1;
   for (Obj *args = eval_list (root, env, list); args != Nil; args = args->cdr)
     {
       if (args->car->type != TINT)
         ERROR ("* takes only numbers");
       if (args->car->value == 0)
         return Nil;
-      prod /= args->car->value;
+      quo /= args->car->value;
     }
-  return make_int (root, prod);
+  return make_int (root, quo);
 }
 
-// (< <integer> <integer>)
+// (% <integer> ...)
+static Obj *
+prim_mod (void *root, Obj **env, Obj **list)
+{
+  int mod = 0;
+  int ix = 0;
+  for (Obj *args = eval_list (root, env, list); args != Nil; args = args->cdr)
+    {
+      if (args->car->type != TINT)
+        ERROR ("%% takes only numbers");
+      if (args->car->value == 0)
+        return Nil;
+      else if (ix == 0)
+        mod = args->car->value;
+      else
+        mod %= args->car->value;
+      ix++;
+    }
+  return make_int (root, mod);
+}
+
+// (< <integer> <integer>) or (< <string> <string>) or (< <symbol> <symbol>)
 static Obj *
 prim_lt (void *root, Obj **env, Obj **list)
 {
@@ -1853,24 +1862,160 @@ prim_lt (void *root, Obj **env, Obj **list)
     ERROR ("malformed <");
   Obj *x = args->car;
   Obj *y = args->cdr->car;
-  if (x->type != TINT || y->type != TINT)
-    ERROR ("< takes only numbers");
-  return x->value < y->value ? True : Nil;
-}
+  if (x == y)
+    return Nil;
+  if (x->type != y->type)
+    {
+      if (debug_gc)
+        WARNING ("< needs two arguments (of same type)");
+      return Nil;
+    };
+  switch (x->type)
+    {
+    case TINT:
+      return x->value < y->value ? True : Nil;
+    case TSTRING:
+      return (strcmp (x->str.str_bytes, y->str.str_bytes) < 0) ? True : Nil;
+    case TSYMBOL:
+      {
+        const char *xname = symbol_names[x->sy.sym_num];
+        const char *yname = symbol_names[y->sy.sym_num];
+        assert (xname);
+        assert (yname);
+        return (strcmp (xname, yname) < 0) ? True : Nil;
+      }
+    case TTRUE:
+    case TNIL:
+      return Nil;
+    default:
+      if (debug_gc)
+        WARNING ("< need two arguments of scalar type");
+      return Nil;
+    }
+}                               /* end prim_lt */
 
-// (<= <integer> <integer>)
+// (<= <integer> <integer>) or (<= <string> <string>) or (<= <symbol> <symbol>)
 static Obj *
 prim_le (void *root, Obj **env, Obj **list)
 {
   Obj *args = eval_list (root, env, list);
   if (length (args) != 2)
-    ERROR ("malformed <e");
+    ERROR ("malformed <=");
   Obj *x = args->car;
   Obj *y = args->cdr->car;
-  if (x->type != TINT || y->type != TINT)
-    ERROR ("< takes only numbers");
-  return x->value <= y->value ? True : Nil;
-}
+  if (x == y)
+    return True;
+  if (x->type != y->type)
+    {
+      if (debug_gc)
+        WARNING ("<= needs two arguments (of same type)");
+      return Nil;
+    };
+  switch (x->type)
+    {
+    case TINT:
+      return x->value <= y->value ? True : Nil;
+    case TSTRING:
+      return (strcmp (x->str.str_bytes, y->str.str_bytes) <= 0) ? True : Nil;
+    case TSYMBOL:
+      {
+        const char *xname = symbol_names[x->sy.sym_num];
+        const char *yname = symbol_names[y->sy.sym_num];
+        assert (xname);
+        assert (yname);
+        return (strcmp (xname, yname) <= 0) ? True : Nil;
+      }
+    case TTRUE:
+    case TNIL:
+      return True;
+    default:
+      if (debug_gc)
+        WARNING ("< need two arguments of scalar type");
+      return Nil;
+    }
+}                               /* end prim_le */
+
+// (> <integer> <integer>)
+static Obj *
+prim_gt (void *root, Obj **env, Obj **list)
+{
+  Obj *args = eval_list (root, env, list);
+  if (length (args) != 2)
+    ERROR ("malformed >");
+  Obj *x = args->car;
+  Obj *y = args->cdr->car;
+  if (x == y)
+    return Nil;
+  if (x->type != y->type)
+    {
+      if (debug_gc)
+        WARNING ("> needs two arguments (of same type)");
+      return Nil;
+    };
+  switch (x->type)
+    {
+    case TINT:
+      return x->value <= y->value ? True : Nil;
+    case TSTRING:
+      return (strcmp (x->str.str_bytes, y->str.str_bytes) > 0) ? True : Nil;
+    case TSYMBOL:
+      {
+        const char *xname = symbol_names[x->sy.sym_num];
+        const char *yname = symbol_names[y->sy.sym_num];
+        assert (xname);
+        assert (yname);
+        return (strcmp (xname, yname) > 0) ? True : Nil;
+      }
+    case TTRUE:
+    case TNIL:
+      return Nil;
+    default:
+      if (debug_gc)
+        WARNING ("< need two arguments of scalar type");
+      return Nil;
+    }
+}                               /* end prim_gt */
+
+// (>= <integer> <integer>) or (>= <string> <string>) or (>= <symbol> <symbol>)
+static Obj *
+prim_ge (void *root, Obj **env, Obj **list)
+{
+  Obj *args = eval_list (root, env, list);
+  if (length (args) != 2)
+    ERROR ("malformed <=");
+  Obj *x = args->car;
+  Obj *y = args->cdr->car;
+  if (x == y)
+    return True;
+  if (x->type != y->type)
+    {
+      if (debug_gc)
+        WARNING (">= needs two arguments (of same type)");
+      return Nil;
+    };
+  switch (x->type)
+    {
+    case TINT:
+      return x->value <= y->value ? True : Nil;
+    case TSTRING:
+      return (strcmp (x->str.str_bytes, y->str.str_bytes) >= 0) ? True : Nil;
+    case TSYMBOL:
+      {
+        const char *xname = symbol_names[x->sy.sym_num];
+        const char *yname = symbol_names[y->sy.sym_num];
+        assert (xname);
+        assert (yname);
+        return (strcmp (xname, yname) >= 0) ? True : Nil;
+      }
+    case TTRUE:
+    case TNIL:
+      return Nil;
+    default:
+      if (debug_gc)
+        WARNING (">= need two arguments of scalar type");
+      return Nil;
+    }
+}                               /* end prim_ge */
 
 static Obj *
 handle_function (void *root, Obj **env, Obj **list, int type)
@@ -2035,8 +2180,11 @@ define_primitives (void *root, Obj **env)
   add_primitive (root, env, "-", prim_minus);
   add_primitive (root, env, "*", prim_mult);
   add_primitive (root, env, "/", prim_div);
+  add_primitive (root, env, "%", prim_mod);
   add_primitive (root, env, "<", prim_lt);
   add_primitive (root, env, "<=", prim_le);
+  add_primitive (root, env, ">", prim_gt);
+  add_primitive (root, env, ">=", prim_ge);
   add_primitive (root, env, "define", prim_define);
   add_primitive (root, env, "defun", prim_defun);
   add_primitive (root, env, "defmacro", prim_defmacro);
