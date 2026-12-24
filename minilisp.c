@@ -1718,15 +1718,15 @@ prim_cdr (void *root, Obj **env, Obj **list)
   return args->car->cdr;
 }
 
-// (eval <cell>)
+// (eval ....)
 static Obj *
 prim_eval (void *root, Obj **env, Obj **list)
 {
-  Obj *args = eval_list (root, env, list);
-#warning prim_eval unimplemented missing double evaluation
-  ERROR ("eval not implemented");
-  return Nil;
-}
+  DEFINE2 (expr, res);
+  *expr = eval_list (root, env, list);
+  *res = eval_list (root, env, expr);
+  return *res;
+}                               /* end prim_eval */
 
 // (setq <symbol> expr)
 static Obj *
