@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <stdalign.h>
 #include <string.h>
+#include <limits.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #include <errno.h>
@@ -1122,6 +1123,200 @@ read_expr (void *root, FILE *f)
       ERROR ("Don't know how to handle %c", c);
     }
 }
+
+/* Code borowed from nwcc.sourceforge.net file token.c */
+
+/*
+ * Function parses the escape sequence (following a backslash \ ...)
+ * pointed to by *ps and returns the result. The instring argument
+ * indicates whether the function is called on a string or character
+ * constant. -1 is returned on failure (bad format.) On success the
+ * *ps is updated.
+ */
+int
+get_escape_sequence (const char **ps, bool instring, bool *badseq)
+{
+  int rc = -1;
+  int pos = -1;
+  *badseq = false;
+  assert (ps != NULL);
+  const char *s = *ps;
+  if (isdigit ((unsigned char) *s))
+    {
+      /* Octal constant */
+      if (s[0] == '0' && isdigit ((unsigned char) s[1]) == 0)
+        {
+          *ps = s + 1;
+          /* Null constant '\0' */
+          return 0;
+        }
+      if (s[0] == '0')
+        ++s;
+      if (sscanf (s, instring ? "%3o%n" : "%o%n",
+                  (unsigned *) &rc, &pos) < 1 || pos < 0)
+        {
+          if (badseq)
+            *badseq = true;
+          fprintf (stderr, "bad escape sequence %s (%s:%d)\n", s,
+                   __FILE__, __LINE__ - 1);
+          fflush (NULL);
+          return -1;
+        }
+      if (pos > 0)
+        *ps = s + pos;
+      return rc;
+    }
+  else if (tolower ((unsigned char) *s) == 'x')
+    {
+      /* Is hexadecimal constant */
+      if (sscanf (s + 1, instring ? "%2x%n" : "%x%n", (unsigned *) &rc, &pos) < 1)
+        {
+          fprintf (stderr, "Invalid hexadecimal constant %s (%s:%d)\n", s,
+                   __FILE__, __LINE__ - 1);
+          if (badseq)
+            *badseq = true;
+          fflush (NULL);
+          return -1;
+        }
+    }
+  else if (*s == 'u')
+    {
+      if (sscanf (s + 1, "%u4x%n", (unsigned *) &rc, &pos) < 1 || pos <= 0)
+        {
+          fprintf (stderr, "Invalid hexadecimal escape %s (%s:%d)\n", s,
+                   __FILE__, __LINE__ - 1);
+          if (badseq)
+            *badseq = true;
+          fflush (NULL);
+          return -1;
+        }
+      if (badseq)
+        *badseq = false;
+
+      *ps = s + pos + 1;
+      return rc;
+    }
+  else if (*s == 'U')
+    {
+      if (sscanf (s + 1, "%u8x%n", (unsigned *) &rc, &pos) < 1 || pos <= 0)
+        {
+          fprintf (stderr, "Invalid hexadecimal escape %s (%s:%d)\n", s,
+                   __FILE__, __LINE__ - 1);
+          if (badseq)
+            *badseq = true;
+          fflush (NULL);
+          return -1;
+        }
+      if (badseq)
+        *badseq = false;
+
+      *ps = s + pos + 1;
+      return rc;
+    }
+  else
+    {
+      bool foundesc = false;
+      /* Must be other escape sequence */
+      static struct
+      {
+        char ch;
+        char seq;
+      } esc[] = {
+        {'n', '\n'},
+        {'r', '\r'},
+        {'t', '\t'},
+        {'v', '\v'},
+        {'b', '\b'},
+        {'a', '\a'},
+        {'f', '\f'},
+        {'Q', '\''},
+        {'\\', '\\'},
+        {'\'', '\''},
+        {'\"', '\"'},
+        {'\?', '\?'},
+        {0, 0}
+      };
+      int i;
+      for (i = 0; esc[i].ch != 0; ++i)
+        {
+          if (s[0] == esc[i].ch)
+            {
+              foundesc = true;
+              rc = esc[i].seq;
+              if (s[1] != 0 && !instring)
+                {
+                  if (s[1] != '\'')
+                    {
+                      fprintf (stderr, "Multiple characters "
+                               "in character constant %s"
+                               " - ignoring excess characters. (%s:%d)\n",
+                               s, __FILE__, __LINE__ - 1);
+                    }
+                }
+              break;
+            }
+        }
+      if (esc[i].ch == 0)
+        {
+          if (s[0] == '%')
+            {
+              fprintf (stderr, "`\\%%' is not a valid escape in %s (%s:%d)\n", s,
+                       __FILE__, __LINE__ - 1);
+              if (badseq)
+                *badseq = true;
+              fflush (NULL);
+              return -1;
+            }
+          else
+            {
+              fprintf (stderr, "Invalid escape sequence. %s (%s:%d)\n", s,
+                       __FILE__, __LINE__ - 1);
+              if (badseq)
+                *badseq = true;
+              fflush (NULL);
+              return -1;
+            }
+        };
+      if (!foundesc)
+        {
+          int minlen = 0;
+          ucs4_t uc = 0;
+          for (i = 0; i < 8 && s[i] != (char) 0; i++)
+            minlen++;
+          int clen = u8_mblen ((const uint8_t *) s, minlen);
+          if (clen < 0)
+            {
+              fprintf (stderr, "Invalid UTF8 sequence. %.8s (%s:%d)\n", s,
+                       __FILE__, __LINE__ - 1);
+              if (badseq)
+                *badseq = true;
+              fflush (NULL);
+              return -1;
+            };
+          int ulen = u8_mbtouc (&uc, (const uint8_t *) s, clen);
+          if (ulen > 0 && uc_is_print (uc))
+            {
+              if (badseq)
+                *badseq = false;
+              *ps = s + ulen + 1;
+              return uc;
+            }
+        }
+    }
+
+  if (!instring && (rc > UCHAR_MAX || rc < CHAR_MIN))
+    {
+      fprintf (stderr, "Literal out of character range. %s (%s:%d)\n",
+               s, __FILE__, __LINE__ - 1);
+      if (badseq)
+        *badseq = true;
+      fflush (NULL);
+      return -1;
+    }
+  rc = (char) rc;
+  return rc;
+}                               /* end get_escape_sequence */
+
 
 static Obj *
 read_string (void *root, FILE *f)
