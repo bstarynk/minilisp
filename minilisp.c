@@ -32,9 +32,15 @@
 extern const char short_git[];
 const char short_git[] = SHORT_GIT;
 
-static void error_at (const char *fun, int lin, char *fmt, ...)
-  __attribute__((noreturn, format (printf, 3, 4)));
-#define ERROR(...) error_at(__FUNCTION__, __LINE__, ##__VA_ARGS__)
+extern void error_at (const char *fun, const char *fil, int lin, char *fmt, ...)
+  __attribute__((noreturn, format (printf, 4, 5)));
+void error_at (const char *fun, const char *fil, int lin, char *fmt, ...)
+  __attribute__((noreturn, format (printf, 4, 5)));
+#define ERROR(...) error_at(__FUNCTION__, __FILE__, __LINE__, ##__VA_ARGS__)
+
+extern void warning_at (const char *fun, const char *fil, int lin, char *fmt, ...)
+  __attribute__((format (printf, 4, 5)));
+#define WARNING(...) warning_at(__FUNCTION__, __FILE__, __LINE__, ##__VA_ARGS__)
 
 #define USE_RPS_BACKTRACE 1
 /// our rps_ functions are copied from github.com/RefPerSys/refpersys-in-c
@@ -64,11 +70,11 @@ extern void rps_backtrace_print (struct backtrace_state *state, int skip, FILE *
 extern void rps_backtrace_error_cb (void *data, const char *msg, int errnum);
 #endif /* USE_RPS_BACKTRACE */
 
-static void
-error_at (const char *fun, int lin, char *fmt, ...)
+void
+error_at (const char *fun, const char *fil, int lin, char *fmt, ...)
 {
   va_list ap;
-  fprintf (stderr, "%s:%d:%s ", __FILE__, lin, fun ? fun : "?");
+  fprintf (stderr, "%s:%d:%s ERROR ", fil, lin, fun ? fun : "?");
   va_start (ap, fmt);
   vfprintf (stderr, fmt, ap);
   fprintf (stderr, "\n");
@@ -77,13 +83,31 @@ error_at (const char *fun, int lin, char *fmt, ...)
 #if USE_RPS_BACKTRACE
   if (rps_backtrace_common_state && pthread_self () == rps_main_thread_handle)
     {
-#pragma message "error is printing a backtrace"
       rps_backtrace_print (rps_backtrace_common_state, 1, stderr);
       fflush (NULL);
     }
 #endif /*USE_RPS_BACKTRACE */
   exit (1);
 }                               /* end error_at */
+
+void
+warning_at (const char *fun, const char *fil, int lin, char *fmt, ...)
+{
+  va_list ap;
+  fprintf (stderr, "%s:%d:%s WARNING ", fil, lin, fun ? fun : "?");
+  va_start (ap, fmt);
+  vfprintf (stderr, fmt, ap);
+  fprintf (stderr, "\n");
+  va_end (ap);
+  fflush (NULL);
+#if USE_RPS_BACKTRACE
+  if (rps_backtrace_common_state && pthread_self () == rps_main_thread_handle)
+    {
+      rps_backtrace_print (rps_backtrace_common_state, 1, stderr);
+      fflush (NULL);
+    }
+#endif /*USE_RPS_BACKTRACE */
+}                               /* end warning_at */
 
 #if USE_RPS_BACKTRACE
 /* Print one level of a backtrace.  */
@@ -142,9 +166,9 @@ rps_errorbt_callback (void *data_
   //if (pdata->state->filename != NULL)
   //  fprintf (stderr, "%s: ", pdata->state->filename);
   if (errnum > 0)
-    fprintf (stderr, "libbacktrace:: %s (%s)", msg, strerror (errnum));
+    WARNING ("libbacktrace:: %s (%s)", msg, strerror (errnum));
   else
-    fprintf (stderr, "libbacktrace: %s", msg);
+    WARNING ("libbacktrace: %s", msg);
   fflush (stderr);
 }                               /* end rps_errorbt_callback   */
 
@@ -367,6 +391,8 @@ static const int64_t rps_primes_tab[] = { 2, 3,
   0
 };
 
+extern int get_escape_sequence (const char **ps, bool instring, bool *badseq);
+
 const unsigned rps_nb_primes_in_tab =
   sizeof (rps_primes_tab) / sizeof (rps_primes_tab[0]) - 1;
 
@@ -420,8 +446,7 @@ rps_prime_above (int64_t n)
   for (int ix = lo; ix < hi; ix++)
     if (rps_primes_tab[ix] > n)
       return rps_primes_tab[ix];
-  fprintf (stderr, "rps_prime_above %ld failure\n", (long) n);
-  fflush (stderr);
+  WARNING ("rps_prime_above %ld failure", (long) n);
 #if USE_RPS_BACKTRACE
   if (rps_backtrace_common_state)
     {
@@ -439,7 +464,7 @@ rps_backtrace_error_cb (void *data __attribute__((unused)),
                         const char *msg, int errnum)
 {
 #warning rps_backtrace_error_cb needs a lot of improvement
-  fprintf (stderr, "Minilisp Backtrace Error #%d: %s\n", errnum, msg);
+  WARNING ("Minilisp Backtrace Error #%d: %s", errnum, msg);
 }
 
 int64_t
@@ -461,8 +486,7 @@ rps_prime_below (int64_t n)
   for (int ix = hi; ix >= lo; ix--)
     if (rps_primes_tab[ix] < n)
       return rps_primes_tab[ix];
-  fprintf (stderr, "rps_prime_below %ld failure\n", (long) n);
-  fflush (stderr);
+  WARNING ("rps_prime_below %ld failure", (long) n);
 #if USE_RPS_BACKTRACE
   if (rps_backtrace_common_state)
     {
@@ -836,8 +860,7 @@ gc (void *root)
   size_t old_nused = mem_nused;
   mem_nused = (size_t) ((uint8_t *) scan1 - (uint8_t *) memory);
   if (debug_gc)
-    fprintf (stderr, "GC: %zu bytes out of %zu bytes copied.\n", mem_nused,
-             old_nused);
+    WARNING ("GC: %zu bytes out of %zu bytes copied.", mem_nused, old_nused);
   gc_running = false;
 }
 
@@ -1157,9 +1180,7 @@ get_escape_sequence (const char **ps, bool instring, bool *badseq)
         {
           if (badseq)
             *badseq = true;
-          fprintf (stderr, "bad escape sequence %s (%s:%d)\n", s,
-                   __FILE__, __LINE__ - 1);
-          fflush (NULL);
+          WARNING ("bad escape sequence %s", s);
           return -1;
         }
       if (pos > 0)
@@ -1171,8 +1192,7 @@ get_escape_sequence (const char **ps, bool instring, bool *badseq)
       /* Is hexadecimal constant */
       if (sscanf (s + 1, instring ? "%2x%n" : "%x%n", (unsigned *) &rc, &pos) < 1)
         {
-          fprintf (stderr, "Invalid hexadecimal constant %s (%s:%d)\n", s,
-                   __FILE__, __LINE__ - 1);
+          WARNING ("Invalid hexadecimal constant %s", s);
           if (badseq)
             *badseq = true;
           fflush (NULL);
@@ -1183,8 +1203,7 @@ get_escape_sequence (const char **ps, bool instring, bool *badseq)
     {
       if (sscanf (s + 1, "%u4x%n", (unsigned *) &rc, &pos) < 1 || pos <= 0)
         {
-          fprintf (stderr, "Invalid hexadecimal escape %s (%s:%d)\n", s,
-                   __FILE__, __LINE__ - 1);
+          WARNING ("Invalid hexadecimal escape %s", s);
           if (badseq)
             *badseq = true;
           fflush (NULL);
@@ -1200,8 +1219,7 @@ get_escape_sequence (const char **ps, bool instring, bool *badseq)
     {
       if (sscanf (s + 1, "%u8x%n", (unsigned *) &rc, &pos) < 1 || pos <= 0)
         {
-          fprintf (stderr, "Invalid hexadecimal escape %s (%s:%d)\n", s,
-                   __FILE__, __LINE__ - 1);
+          WARNING ("Invalid hexadecimal escape %s", s);
           if (badseq)
             *badseq = true;
           fflush (NULL);
@@ -1247,10 +1265,9 @@ get_escape_sequence (const char **ps, bool instring, bool *badseq)
                 {
                   if (s[1] != '\'')
                     {
-                      fprintf (stderr, "Multiple characters "
+                      WARNING ("Multiple characters "
                                "in character constant %s"
-                               " - ignoring excess characters. (%s:%d)\n",
-                               s, __FILE__, __LINE__ - 1);
+                               " - ignoring excess characters.", s);
                     }
                 }
               break;
@@ -1260,8 +1277,7 @@ get_escape_sequence (const char **ps, bool instring, bool *badseq)
         {
           if (s[0] == '%')
             {
-              fprintf (stderr, "`\\%%' is not a valid escape in %s (%s:%d)\n", s,
-                       __FILE__, __LINE__ - 1);
+              WARNING ("`\\%%' is not a valid escape in %s", s);
               if (badseq)
                 *badseq = true;
               fflush (NULL);
@@ -1269,8 +1285,7 @@ get_escape_sequence (const char **ps, bool instring, bool *badseq)
             }
           else
             {
-              fprintf (stderr, "Invalid escape sequence. %s (%s:%d)\n", s,
-                       __FILE__, __LINE__ - 1);
+              WARNING ("Invalid escape sequence. %s\n", s);
               if (badseq)
                 *badseq = true;
               fflush (NULL);
@@ -1286,8 +1301,7 @@ get_escape_sequence (const char **ps, bool instring, bool *badseq)
           int clen = u8_mblen ((const uint8_t *) s, minlen);
           if (clen < 0)
             {
-              fprintf (stderr, "Invalid UTF8 sequence. %.8s (%s:%d)\n", s,
-                       __FILE__, __LINE__ - 1);
+              WARNING ("Invalid UTF8 sequence. %.8s", s);
               if (badseq)
                 *badseq = true;
               fflush (NULL);
@@ -1306,8 +1320,7 @@ get_escape_sequence (const char **ps, bool instring, bool *badseq)
 
   if (!instring && (rc > UCHAR_MAX || rc < CHAR_MIN))
     {
-      fprintf (stderr, "Literal out of character range. %s (%s:%d)\n",
-               s, __FILE__, __LINE__ - 1);
+      WARNING ("Literal out of character range. %s", s);
       if (badseq)
         *badseq = true;
       fflush (NULL);
@@ -1317,21 +1330,60 @@ get_escape_sequence (const char **ps, bool instring, bool *badseq)
   return rc;
 }                               /* end get_escape_sequence */
 
-
+/// the starting double-quote has been read by the caller
 static Obj *
 read_string (void *root, FILE *f)
 {
+  DEFINE1 (res);
   assert (f && __freadable (f));
   const int smallsiz = 256;
   char smallbuf[smallsiz];
+  size_t rlen = 0;
   memset (smallbuf, 0, sizeof (smallbuf));
   char *buf = smallbuf;
   size_t bsiz = smallsiz;
-  ERROR ("unimplemented read_string");
-#warning read_string not implemented
   while (!feof (f))
     {
+      if (rlen + 8 >= bsiz)
+        {
+          size_t newsiz = roundup (7 + rps_prime_above (5 * rlen / 4),
+                                   2 * sizeof (void *));
+          assert (newsiz > rlen + 6);
+          char *newbuf = malloc (newsiz);
+          if (!newbuf)
+            ERROR ("read_string fail to malloc %zd bytes", newsiz);
+          memset (newbuf, 0, newsiz);
+          memcpy (newbuf, buf, rlen);
+          free (buf);
+          buf = newbuf;
+          bsiz = newsiz;
+        };
+      char *curp = buf + rlen;
+      int curc = 0;
+      bool bad = false;
+      int nbytes = 0;
+      long endoff = 0;
+      while (nbytes < 8)
+        {
+          curc = fgetc (f);
+          if (!curc || curc == EOF || curc == '"')
+            {
+              endoff = ftell (f);
+              break;
+            };
+          curp[nbytes++] = curc;
+        };
+      int c = get_escape_sequence ((const char **) &curp, /*instring: */ true, &bad);
+      if (!bad && curp && c)
+        {
+          rlen = curp - buf;
+          fseek (f, endoff, SEEK_SET);
+        };
     };
+  *res = make_string (root, buf);
+  if (buf != smallbuf)
+    free (buf);
+  return *res;
 }                               /* end read_string */
 
 // Prints the given object.
@@ -1671,7 +1723,7 @@ static Obj *
 prim_eval (void *root, Obj **env, Obj **list)
 {
   Obj *args = eval_list (root, env, list);
-#warning prim_eval unimplemented
+#warning prim_eval unimplemented missing double evaluation
   ERROR ("eval not implemented");
   return Nil;
 }
