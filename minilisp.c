@@ -511,6 +511,7 @@ enum
   TNIL,
   TDOT,
   TCPAREN,
+  T__LAST
 };
 
 
@@ -604,6 +605,7 @@ static Obj *Cparen = &(Obj)
 #define SYMB_TABLE_LEN 32
 static Obj *Symb_Table[SYMB_TABLE_LEN];
 
+static Obj *TypeSymb_Table[T__LAST];
 //======================================================================
 // Memory management
 //======================================================================
@@ -676,6 +678,15 @@ static void gc (void *root);
     Obj **var2 = (Obj **)(root_ADD_ROOT_ + 2);  \
     Obj **var3 = (Obj **)(root_ADD_ROOT_ + 3);  \
     Obj **var4 = (Obj **)(root_ADD_ROOT_ + 4)
+
+
+#define DEFINE5(var1, var2, var3, var4, var5)   \
+    ADD_ROOT(5);                                \
+    Obj **var1 = (Obj **)(root_ADD_ROOT_ + 1);  \
+    Obj **var2 = (Obj **)(root_ADD_ROOT_ + 2);  \
+    Obj **var3 = (Obj **)(root_ADD_ROOT_ + 3);  \
+    Obj **var4 = (Obj **)(root_ADD_ROOT_ + 4);  \
+    Obj **var5 = (Obj **)(root_ADD_ROOT_ + 5);
 
 
 extern struct Obj *make_env (void *root, Obj **vars, Obj **up);
@@ -786,6 +797,9 @@ forward_root_objects (void *root)
 {
   for (int ix = 0; ix < SYMB_TABLE_LEN; ix++)
     Symb_Table[ix] = forward (Symb_Table[ix]);
+  for (int ix = 0; ix < T__LAST; ix++)
+    if (TypeSymb_Table[ix])
+      TypeSymb_Table[ix] = forward (TypeSymb_Table[ix]);
   for (void **frame = root; frame; frame = *(void ***) frame)
     for (int i = 1; frame[i] != ROOT_END; i++)
       if (frame[i])
@@ -2163,6 +2177,18 @@ define_constants (void *root, Obj **env)
   DEFINE1 (sym);
   *sym = intern (root, "t");
   add_variable (root, env, sym, &True);
+#define ADD_TYPE_CONSTANT(TyNum,Name) do {      \
+    *sym = intern(root,Name);                   \
+    TypeSymb_Table[TyNum] = *sym; } while(0)
+  ADD_TYPE_CONSTANT (TINT, "int");
+  ADD_TYPE_CONSTANT (TCELL, "cell");
+  ADD_TYPE_CONSTANT (TSTRING, "string");
+  ADD_TYPE_CONSTANT (TSYMBOL, "symbol");
+  ADD_TYPE_CONSTANT (TPRIMITIVE, "primitive");
+  ADD_TYPE_CONSTANT (TFUNCTION, "function");
+  ADD_TYPE_CONSTANT (TMACRO, "macro");
+  ADD_TYPE_CONSTANT (TENV, "env");
+#undef ADD_TYPE_CONSTANT
 }
 
 static void
