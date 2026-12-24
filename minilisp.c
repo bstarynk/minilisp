@@ -1313,6 +1313,7 @@ eval (void *root, Obj **env, Obj **obj)
     case TFUNCTION:
     case TTRUE:
     case TNIL:
+    case TSTRING:
       // Self-evaluating objects
       return *obj;
     case TSYMBOL:
@@ -1367,6 +1368,17 @@ prim_cons (void *root, Obj **env, Obj **list)
   return cell;
 }
 
+// (load <string-path>)
+static Obj *
+prim_load (void *root, Obj **env, Obj **list)
+{
+  Obj *args = eval_list (root, env, list);
+  if (args->car->type != TSTRING || args->cdr != Nil)
+    ERROR ("Malformed load");
+#warning prim_load unimplemented
+  ERROR("unimplemented load");
+}
+
 // (car <cell>)
 static Obj *
 prim_car (void *root, Obj **env, Obj **list)
@@ -1385,6 +1397,16 @@ prim_cdr (void *root, Obj **env, Obj **list)
   if (args->car->type != TCELL || args->cdr != Nil)
     ERROR ("Malformed cdr");
   return args->car->cdr;
+}
+
+// (eval <cell>)
+static Obj *
+prim_eval (void *root, Obj **env, Obj **list)
+{
+  Obj *args = eval_list (root, env, list);
+#warning prim_eval unimplemented
+  ERROR("eval not implemented");
+  return Nil;
 }
 
 // (setq <symbol> expr)
@@ -1702,6 +1724,8 @@ define_primitives (void *root, Obj **env)
   add_primitive (root, env, "macroexpand", prim_macroexpand);
   add_primitive (root, env, "lambda", prim_lambda);
   add_primitive (root, env, "if", prim_if);
+  add_primitive (root, env, "load", prim_load);
+  add_primitive (root, env, "eval", prim_eval);
   add_primitive (root, env, "=", prim_num_eq);
   add_primitive (root, env, "eq", prim_eq);
   add_primitive (root, env, "println", prim_println);
@@ -1788,7 +1812,7 @@ main (int argc, char **argv)
       fprintf (stderr, "%s failed to make backtrace state.\n", argv[0]);
       exit (EXIT_FAILURE);
     };
-
+  /// first argument scan for --debug and --always
   for (int aix = 1; aix < argc; aix++)
     {
       const char *curarg = argv[aix];
@@ -1815,6 +1839,16 @@ main (int argc, char **argv)
   *env = make_env (root, &Nil, &Nil);
   define_constants (root, env);
   define_primitives (root, env);
+  /// second argument scan for --load <file> and --eval <string>
+  for (int aix = 1; aix < argc - 1; aix++)
+    {
+      const char *curarg = argv[aix];
+      const char *nextarg = argv[aix+1];
+      if (!strcmp (curarg, "--load")) {
+      }
+      else if (!strcmp (curarg, "--eval")) {
+      }
+    }
 
   // The main loop
   for (;;)
