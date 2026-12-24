@@ -507,6 +507,11 @@ struct symbol_st
   uint32_t sym_hash;
   uint32_t sym_num;
 };
+struct string_st
+{
+  uint32_t str_hash;
+  const char str_bytes[sizeof (void *)];
+};
 
 extern const char **symbol_names;       /* array of strdup-ed strings */
 const char **symbol_names;
@@ -544,7 +549,7 @@ typedef struct Obj
       struct Obj *cdr;
     };
     // String
-    const char str[sizeof(void*)];
+    struct string_st str;
     // Symbol
     struct symbol_st sy;
     // Primitive
@@ -565,7 +570,7 @@ typedef struct Obj
     };
     // Forwarding pointer
     void *moved;
-  };
+  };                            /* end union */
 } Obj;
 
 // Constants
@@ -889,6 +894,22 @@ make_symbol (void *root, char *name)
 }                               /* end make_symbol */
 
 static Obj *
+make_string (void *root, const char *str)
+{
+  if (!str)
+    return Nil;
+  uint32_t h = 0;
+  int l = utf_hash_length (&h, str);
+  if (l < 0)
+    return Nil;
+  Obj *strval = alloc (root, TSTRING,
+                       sizeof (Obj *) + roundup (l + 2, sizeof (void *)));
+  strval->str.str_hash = h;
+  strcpy ((char *) strval->str.str_bytes, str);
+  return strval;
+}
+
+static Obj *
 make_primitive (void *root, Primitive *fn)
 {
   Obj *r = alloc (root, TPRIMITIVE, sizeof (Primitive *));
@@ -1030,7 +1051,7 @@ intern (void *root, char *name)
 static Obj *
 read_quote (void *root, FILE *f)
 {
-  assert (f && __freadable(f));
+  assert (f && __freadable (f));
   DEFINE2 (sym, tmp);
   *sym = intern (root, "quote");
   *tmp = read_expr (root, f);
@@ -1042,7 +1063,7 @@ read_quote (void *root, FILE *f)
 static int
 read_number (int val, FILE *f)
 {
-  assert (f && __freadable(f));
+  assert (f && __freadable (f));
   while (isdigit (peek (f)))
     val = val * 10 + (fgetc (f) - '0');
   return val;
@@ -1051,7 +1072,7 @@ read_number (int val, FILE *f)
 static Obj *
 read_symbol (void *root, char c, FILE *f)
 {
-  assert (f && __freadable(f));
+  assert (f && __freadable (f));
   char buf[SYMBOL_MAX_LEN + 1];
   memset (buf, 0, sizeof (buf));
   buf[0] = c;
@@ -1069,7 +1090,7 @@ read_symbol (void *root, char c, FILE *f)
 static Obj *
 read_expr (void *root, FILE *f)
 {
-  assert (f && __freadable(f));
+  assert (f && __freadable (f));
   for (;;)
     {
       int c = fgetc (f);
@@ -1105,21 +1126,22 @@ read_expr (void *root, FILE *f)
 static Obj *
 read_string (void *root, FILE *f)
 {
-  assert (f && __freadable(f));
+  assert (f && __freadable (f));
   const int smallsiz = 256;
   char smallbuf[smallsiz];
-  memset (smallbuf, 0, sizeof(smallbuf));
+  memset (smallbuf, 0, sizeof (smallbuf));
   char *buf = smallbuf;
   size_t bsiz = smallsiz;
-  ERROR("unimplemented read_string");
+  ERROR ("unimplemented read_string");
 #warning read_string not implemented
-  while (!feof(f)) {
-  };
-} /* end read_string */
+  while (!feof (f))
+    {
+    };
+}                               /* end read_string */
 
 // Prints the given object.
 static void
-print (Obj *obj, FILE*f)
+print (Obj *obj, FILE *f)
 {
   switch (obj->type)
     {
@@ -1149,9 +1171,9 @@ print (Obj *obj, FILE*f)
       CASE (TINT, "%ld", (long) obj->value);
       CASE (TSYMBOL, "%s", symbol_names[obj->sy.sym_num]);
     case TSTRING:
-      fputc('"', f);
-      rps_print_encoded_string(f, obj->str);
-      fputc('"', f);
+      fputc ('"', f);
+      rps_print_encoded_string (f, obj->str.str_bytes);
+      fputc ('"', f);
       return;
       CASE (TPRIMITIVE, "<primitive>");
       CASE (TFUNCTION, "<function>");
@@ -1207,7 +1229,7 @@ push_env (void *root, Obj **env, Obj **vars, Obj **vals)
   if (*vars != Nil)
     *map = acons (root, vars, vals, map);
   return make_env (root, map, env);
-}
+}                               /* end push_env */
 
 // Evaluates the list elements from head and returns the last return value.
 static Obj *
@@ -1268,7 +1290,7 @@ apply (void *root, Obj **env, Obj **fn, Obj **args)
       *eargs = eval_list (root, env, args);
       return apply_func (root, env, fn, eargs);
     }
-  ERROR ("not supported");
+  ERROR ("unsupported apply");
 }
 
 // Searches for a variable by symbol. Returns null if not found.
@@ -1372,12 +1394,62 @@ prim_cons (void *root, Obj **env, Obj **list)
 static Obj *
 prim_load (void *root, Obj **env, Obj **list)
 {
+  DEFINE2 (val, res);
   Obj *args = eval_list (root, env, list);
-  if (args->car->type != TSTRING || args->cdr != Nil)
-    ERROR ("Malformed load");
-#warning prim_load unimplemented
-  ERROR("unimplemented load");
-}
+  if (args->car->type != TSTRING)
+    {
+      if (debug_gc)
+        {
+          fprintf (stderr, ";load has bad argument \"");
+          rps_print_encoded_string (stderr, args->car->str.str_bytes);
+          fprintf (stderr, "\"\n");
+          fflush (stderr);
+        }
+      return Nil;
+    }
+  if (args->cdr != Nil)
+    {
+      ERROR ("Malformed load");
+    }
+  char *path = strdup (args->car->str.str_bytes);
+  bool ispipe = path[0] == '|' || path[0] == '!';
+  FILE *ldfil = NULL;
+  if (ispipe)
+    ldfil = popen (path + 1, "r");
+  else
+    ldfil = fopen (path, "r");
+  if (!ldfil)
+    {
+      if (debug_gc)
+        {
+          fprintf (stderr, ";load failure ");
+          rps_print_encoded_string (stderr, path);
+          fputc ('\n', stderr);
+        }
+      return Nil;
+    };
+  int count = 0;
+  do
+    {
+      *val = read_expr (root, ldfil);
+      *res = eval (root, env, val);
+      count++;
+      if (debug_gc)
+        {
+          fprintf (stderr, ";;load %s #%d -> ", path, count);
+          print (*res, stderr);
+          fputc ('\n', stderr);
+          fflush (stderr);
+        };
+    }
+  while (!feof (ldfil));
+  fflush (NULL);
+  if (ispipe)
+    pclose (ldfil);
+  else
+    fclose (ldfil);
+  return *res;
+}                               /* end prim_load */
 
 // (car <cell>)
 static Obj *
@@ -1405,7 +1477,7 @@ prim_eval (void *root, Obj **env, Obj **list)
 {
   Obj *args = eval_list (root, env, list);
 #warning prim_eval unimplemented
-  ERROR("eval not implemented");
+  ERROR ("eval not implemented");
   return Nil;
 }
 
@@ -1789,7 +1861,7 @@ main (int argc, char **argv)
       printf ("%s git %s: (minilisp improved by Basile Starynkevitch)\n",
               argv[0], short_git);
       printf ("\t see bstarynk/minilisp on github.com\n");
-      printf ("\t using GNU libc %s\n", gnu_get_libc_version());
+      printf ("\t using GNU libc %s\n", gnu_get_libc_version ());
       exit (0);
     }
   else if (argc > 1 && !strcmp (argv[1], "--help"))
@@ -1835,7 +1907,7 @@ main (int argc, char **argv)
   fflush (NULL);
   // Constants and primitives
   void *root = NULL;
-  DEFINE2 (env, expr);
+  DEFINE4 (env, expr, argval, res);
   *env = make_env (root, &Nil, &Nil);
   define_constants (root, env);
   define_primitives (root, env);
@@ -1843,11 +1915,36 @@ main (int argc, char **argv)
   for (int aix = 1; aix < argc - 1; aix++)
     {
       const char *curarg = argv[aix];
-      const char *nextarg = argv[aix+1];
-      if (!strcmp (curarg, "--load")) {
-      }
-      else if (!strcmp (curarg, "--eval")) {
-      }
+      const char *nextarg = argv[aix + 1];
+      *argval = make_string (root, nextarg);
+      if (!strcmp (curarg, "--load"))
+        {
+          if (debug_gc)
+            printf (";loading %s\n", nextarg);
+          fflush (NULL);
+          *res = prim_load (*argval, env, root);
+          if (debug_gc)
+            {
+              printf (";loaded %s ->", nextarg);
+              print (*res, stdout);
+              putc ('\n', stdout);
+            };
+          fflush (NULL);
+        }
+      else if (!strcmp (curarg, "--eval"))
+        {
+          if (debug_gc)
+            printf (";evaling %s\n", nextarg);
+          fflush (NULL);
+          *res = eval (*argval, env, root);
+          if (debug_gc)
+            {
+              printf (";evaled %s ->", nextarg);
+              print (*res, stdout);
+              putc ('\n', stdout);
+            };
+          fflush (NULL);
+        }
     }
 
   // The main loop
