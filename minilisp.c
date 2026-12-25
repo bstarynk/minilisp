@@ -498,6 +498,7 @@ enum
   TCELL,
   TSTRING,
   TSYMBOL,
+  TVECTOR,
   TPRIMITIVE,
   TFUNCTION,
   TMACRO,
@@ -516,6 +517,7 @@ enum
 
 
 struct Obj;
+typedef struct Obj Obj;
 struct symbol_st
 {
   uint32_t sym_hash;
@@ -525,6 +527,11 @@ struct string_st
 {
   uint32_t str_hash;
   const char str_bytes[sizeof (void *)];
+};
+struct vector_st
+{
+  uint32_t vec_size;
+  Obj *vec_data[];
 };
 
 extern const char **symbol_names;       /* array of strdup-ed strings */
@@ -566,6 +573,8 @@ typedef struct Obj
     struct string_st str;
     // Symbol
     struct symbol_st sy;
+    // Vector
+    struct vector_st vec;
     // Primitive
     Primitive *fn;
     // Function or Macro
@@ -851,6 +860,12 @@ gc (void *root)
           scan1->vars = forward (scan1->vars);
           scan1->up = forward (scan1->up);
           break;
+        case TVECTOR:
+          {
+            for (unsigned ix = 0; ix < scan1->vec.vec_size; ix++)
+              scan1->vec.vec_data[ix] = forward (scan1->vec.vec_data[ix]);
+          }
+          break;
         default:
           ERROR ("Bug: copy: unknown type %d", scan1->type);
         }
@@ -962,6 +977,8 @@ make_env (void *root, Obj **vars, Obj **up)
   r->up = *up;
   return r;
 }
+
+#warning missing make_vector
 
 // Returns ((x . y) . a)
 static Obj *
@@ -1424,6 +1441,18 @@ print (Obj *obj, FILE *f)
       rps_print_encoded_string (f, obj->str.str_bytes);
       fputc ('"', f);
       return;
+    case TVECTOR:
+      {
+        fprintf (f, "<vec%u:", obj->vec.vec_size);
+        for (unsigned ix = 0; ix < obj->vec.vec_size; ix++)
+          {
+            if (ix > 0)
+              fputc (' ', f);
+            print (obj->vec.vec_data[ix], f);
+          };
+        fprintf (f, ">");
+      }
+      return;
       CASE (TPRIMITIVE, "<primitive>");
       CASE (TFUNCTION, "<function>");
       CASE (TMACRO, "<macro>");
@@ -1585,6 +1614,7 @@ eval (void *root, Obj **env, Obj **obj)
     case TTRUE:
     case TNIL:
     case TSTRING:
+    case TVECTOR:
       // Self-evaluating objects
       return *obj;
     case TSYMBOL:
@@ -2031,6 +2061,8 @@ prim_ge (void *root, Obj **env, Obj **list)
     }
 }                               /* end prim_ge */
 
+#warning should add vector primitives
+
 static Obj *
 handle_function (void *root, Obj **env, Obj **list, int type)
 {
@@ -2188,6 +2220,7 @@ define_constants (void *root, Obj **env)
   ADD_TYPE_CONSTANT (TFUNCTION, "function");
   ADD_TYPE_CONSTANT (TMACRO, "macro");
   ADD_TYPE_CONSTANT (TENV, "env");
+  ADD_TYPE_CONSTANT (TVECTOR, "vector");
 #undef ADD_TYPE_CONSTANT
 }
 
@@ -2222,6 +2255,7 @@ define_primitives (void *root, Obj **env)
   add_primitive (root, env, "=", prim_num_eq);
   add_primitive (root, env, "eq", prim_eq);
   add_primitive (root, env, "println", prim_println);
+#warning should define vector primitives
 }
 
 //======================================================================
