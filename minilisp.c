@@ -1693,6 +1693,25 @@ prim_cons (void *root, Obj **env, Obj **list)
   return cell;
 }
 
+static Obj *
+prim_length (void *root, Obj **env, Obj **list)
+{
+  if (length (*list) != 2)
+    ERROR ("Malformed length");
+  Obj *cell = eval_list (root, env, list);
+  switch (cell->car->type)
+    {
+    case TSTRING:
+      return make_int (root, strlen (cell->car->str.str_bytes));
+    case TCELL:
+      return make_int (root, length (cell->car));
+    case TVECTOR:
+      return make_int (root, cell->car->vec.vec_size);
+    default:
+      return Nil;
+    }
+}                               /* end prim_length */
+
 // (load <string-path>)
 static Obj *
 prim_load (void *root, Obj **env, Obj **list)
@@ -2317,8 +2336,9 @@ define_primitives (void *root, Obj **env)
   add_primitive (root, env, "list", prim_list);
   add_primitive (root, env, "vector", prim_vector);
   // prim_length should work for strings, lists, vectors
+  add_primitive (root, env, "length", prim_length);
 #warning should define more vector primitives (and length)
-}
+}                               /* end define_primitives */
 
 //======================================================================
 // Entry point
