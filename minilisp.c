@@ -2154,6 +2154,22 @@ prim_macroexpand (void *root, Obj **env, Obj **list)
   return macroexpand (root, env, body);
 }
 
+// (vector expr ...)
+static Obj *
+prim_vector (void *root, Obj **env, Obj **list)
+{
+#warning unimplemented prim_vector
+  ERROR ("unimplemented <vector>");
+}
+
+
+// (list expr ...)
+static Obj *
+prim_list (void *root, Obj **env, Obj **list)
+{
+  return eval_list (root, env, list);
+}                               /* end prim_list */
+
 // (println expr)
 static Obj *
 prim_println (void *root, Obj **env, Obj **list)
@@ -2269,6 +2285,8 @@ define_primitives (void *root, Obj **env)
   add_primitive (root, env, "=", prim_num_eq);
   add_primitive (root, env, "eq", prim_eq);
   add_primitive (root, env, "println", prim_println);
+  add_primitive (root, env, "list", prim_list);
+  add_primitive (root, env, "vector", prim_vector);
 #warning should define vector primitives
 }
 
