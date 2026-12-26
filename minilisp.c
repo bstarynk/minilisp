@@ -2158,9 +2158,18 @@ prim_macroexpand (void *root, Obj **env, Obj **list)
 static Obj *
 prim_vector (void *root, Obj **env, Obj **list)
 {
-#warning unimplemented prim_vector
-  ERROR ("unimplemented <vector>");
-}
+  int ln= -1;
+  DEFINE5 (head, lp, expr, res, elem);
+  *lp = eval_list (root, env, list);
+  ln= length (*lp);
+  *res = alloc (root, TVECTOR, sizeof(Obj) + ln*sizeof(Obj*));
+  (*res)->vec.vec_size = ln;
+  for (int ix= 0; ix<ln; ix++) {
+    (*res)->vec.vec_data[ix] = *elem = (*lp)->car;
+    *lp = (*lp)->cdr;
+  };
+  return *res;
+} /* end prim_vector */
 
 
 // (list expr ...)
