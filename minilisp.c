@@ -2316,7 +2316,8 @@ define_primitives (void *root, Obj **env)
   add_primitive (root, env, "println", prim_println);
   add_primitive (root, env, "list", prim_list);
   add_primitive (root, env, "vector", prim_vector);
-#warning should define vector primitives
+  // prim_length should work for strings, lists, vectors
+#warning should define more vector primitives (and length)
 }
 
 //======================================================================
