@@ -1405,6 +1405,7 @@ read_string (void *root, FILE *f)
       bool bad = false;
       int nbytes = 0;
       long endoff = 0;
+      int c = -1;
       while (nbytes < 8)
         {
           curc = fgetc (f);
@@ -1415,7 +1416,7 @@ read_string (void *root, FILE *f)
             };
           curp[nbytes++] = curc;
         };
-      int c = get_escape_sequence ((const char **) &curp, /*instring: */ true, &bad);
+      c = get_escape_sequence ((const char **) &curp, /*instring: */ true, &bad);
       if (!bad && curp && c)
         {
           rlen = curp - buf;
