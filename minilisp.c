@@ -983,14 +983,23 @@ make_env (void *root, Obj **vars, Obj **up)
   return r;
 }
 
+// Returns the length of the given list. -1 if it's not a proper list.
+static int length (Obj *list);
+
 struct Obj *
 make_vector (void *root, Obj **listelem)
 {
-#warning unimplemented make_vector
-  assert (root);
-  assert (listelem);
-  ERROR ("unimplemented make_vector");
-#warning make_vector is unimplemented
+  int ln = -1;
+  DEFINE3 (res, elem, lp);
+  ln = length (*listelem);
+  *res = alloc (root, TVECTOR, sizeof (Obj) + ln * sizeof (Obj *));
+  (*res)->vec.vec_size = ln;
+  for (int ix = 0; ix < ln; ix++)
+    {
+      (*res)->vec.vec_data[ix] = *elem = (*lp)->car;
+      *lp = (*lp)->cdr;
+    };
+  return *res;
 }
 
 
@@ -2158,18 +2167,19 @@ prim_macroexpand (void *root, Obj **env, Obj **list)
 static Obj *
 prim_vector (void *root, Obj **env, Obj **list)
 {
-  int ln= -1;
-  DEFINE5 (head, lp, expr, res, elem);
+  int ln = -1;
+  DEFINE3 (lp, res, elem);
   *lp = eval_list (root, env, list);
-  ln= length (*lp);
-  *res = alloc (root, TVECTOR, sizeof(Obj) + ln*sizeof(Obj*));
+  ln = length (*lp);
+  *res = alloc (root, TVECTOR, sizeof (Obj) + ln * sizeof (Obj *));
   (*res)->vec.vec_size = ln;
-  for (int ix= 0; ix<ln; ix++) {
-    (*res)->vec.vec_data[ix] = *elem = (*lp)->car;
-    *lp = (*lp)->cdr;
-  };
+  for (int ix = 0; ix < ln; ix++)
+    {
+      (*res)->vec.vec_data[ix] = *elem = (*lp)->car;
+      *lp = (*lp)->cdr;
+    };
   return *res;
-} /* end prim_vector */
+}                               /* end prim_vector */
 
 
 // (list expr ...)
