@@ -700,6 +700,11 @@ static void gc (void *root);
 
 extern struct Obj *make_env (void *root, Obj **vars, Obj **up);
 
+extern struct Obj *make_vector (void *root, Obj **listelem);
+
+extern struct Obj *make_varg_vector (void *root, unsigned n, ...);
+
+
 // Round up the given value to a multiple of size. Size must be a power of 2. It adds size - 1
 // first, then zero-ing the least significant bits to make the result a multiple of size. I know
 // these bit operations may look a little bit tricky, but it's efficient and thus frequently used.
@@ -978,7 +983,16 @@ make_env (void *root, Obj **vars, Obj **up)
   return r;
 }
 
-#warning missing make_vector
+struct Obj *
+make_vector (void *root, Obj **listelem)
+{
+#warning unimplemented make_vector
+  assert (root);
+  assert (listelem);
+  ERROR ("unimplemented make_vector");
+#warning make_vector is unimplemented
+}
+
 
 // Returns ((x . y) . a)
 static Obj *
