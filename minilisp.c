@@ -1763,6 +1763,14 @@ prim_car (void *root, Obj **env, Obj **list)
   return args->car->car;
 }
 
+// (car <cell>)
+static Obj *
+prim_type (void *root, Obj **env, Obj **list)
+{
+  Obj *args = eval_list (root, env, list);
+  return TypeSymb_Table[args->car->type];
+}
+
 // (cdr <cell>)
 static Obj *
 prim_cdr (void *root, Obj **env, Obj **list)
@@ -2280,6 +2288,7 @@ define_primitives (void *root, Obj **env)
   add_primitive (root, env, "cons", prim_cons);
   add_primitive (root, env, "car", prim_car);
   add_primitive (root, env, "cdr", prim_cdr);
+  add_primitive (root, env, "type", prim_type);
   add_primitive (root, env, "setq", prim_setq);
   add_primitive (root, env, "setcar", prim_setcar);
   add_primitive (root, env, "while", prim_while);
