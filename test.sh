@@ -59,6 +59,8 @@ run cdr "(b c)" "(cdr '(a b c))"
 
 run setcar "(x . b)" "(define obj (cons 'a 'b)) (setcar obj 'x) obj"
 
+# Basile added vectors
+run vector '<vec2: 1 2>' "(vector 1 2)"
 # Comments
 run comment 5 "
   ; 2
