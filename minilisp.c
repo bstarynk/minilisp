@@ -2348,7 +2348,7 @@ add_primitive (void *root, Obj **env, char *name, Primitive *fn)
 static void
 define_constants (void *root, Obj **env)
 {
-  DEFINE1 (sym);
+  DEFINE2 (sym, val);
   *sym = intern (root, "t");
   add_variable (root, env, sym, &True);
 #define ADD_TYPE_CONSTANT(TyNum,Name) do {      \
@@ -2364,6 +2364,9 @@ define_constants (void *root, Obj **env)
   ADD_TYPE_CONSTANT (TENV, "env");
   ADD_TYPE_CONSTANT (TVECTOR, "vector");
 #undef ADD_TYPE_CONSTANT
+  *sym = intern(root, "my-git");
+  *val = make_string(root, SHORT_GIT);
+  add_variable (root, env, sym, val);
 }
 
 static void
