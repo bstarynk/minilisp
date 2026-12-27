@@ -1467,7 +1467,7 @@ print (Obj *obj, FILE *f)
       return;
     case TVECTOR:
       {
-        fprintf (f, "<vec%u:", obj->vec.vec_size);
+        fprintf (f, "<vec%u: ", obj->vec.vec_size);
         for (unsigned ix = 0; ix < obj->vec.vec_size; ix++)
           {
             if (ix > 0)
