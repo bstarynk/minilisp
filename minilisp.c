@@ -42,6 +42,7 @@ extern void warning_at (const char *fun, const char *fil, int lin, char *fmt, ..
   __attribute__((format (printf, 4, 5)));
 #define WARNING(...) warning_at(__FUNCTION__, __FILE__, __LINE__, ##__VA_ARGS__)
 
+extern int main (int, char **);
 //#define USE_RPS_BACKTRACE 1
 /// our rps_ functions are copied from github.com/RefPerSys/refpersys-in-c
 extern int64_t rps_prime_of_index (int ix);
@@ -2502,6 +2503,7 @@ main (int argc, char **argv)
     {
       printf ("%s enables debugging (git %s)\n", argv[0], short_git);
       printf ("\t sizeof(Obj)=%zd alignof(Obj)=%zd\n", sizeof (Obj), alignof (Obj));
+      printf ("\t main at %p\n", &main);
     }
   if (always_gc)
     printf ("%s with always run the garbage collector (git %s)\n",
@@ -2563,4 +2565,5 @@ main (int argc, char **argv)
       printf ("\n");
       fflush (NULL);
     }
+  return 0;
 }                               /* end main */
