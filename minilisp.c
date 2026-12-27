@@ -2210,6 +2210,71 @@ prim_vector (void *root, Obj **env, Obj **list)
 }                               /* end prim_vector */
 
 
+// (vector-get vector-expr rank-expr)
+static Obj *
+prim_vector_get (void *root, Obj **env, Obj **list)
+{
+  DEFINE3 (lp, vec, rank);
+  *lp = eval_list (root, env, list);
+  if (length (*lp) != 2)
+    ERROR ("vector-get needs two arguments");
+  *vec = (*list)->car;
+  *rank = (*list)->cdr->car;
+  if (!*vec || (*vec)->type != TVECTOR)
+    {
+      if (debug_gc)
+        WARNING ("first arg of vector-get is not a vector");
+      return Nil;
+    };
+  if (!*rank || (*rank)->type != TINT)
+    {
+      if (debug_gc)
+        WARNING ("second arg of vector-get is not an int");
+      return Nil;
+    };
+  intptr_t intrank = (*rank)->value;
+  uint32_t vecsiz = (*vec)->vec.vec_size;
+  if (intrank < 0)
+    intrank += (intptr_t) vecsiz;
+  if (intrank >= 0 && intrank < (intptr_t) vecsiz)
+    return (*vec)->vec.vec_data[intrank];
+  return Nil;
+}                               /* end prim_vector_get */
+
+
+// (vector-put vector-expr rank-expr value-expr)
+static Obj *
+prim_vector_put (void *root, Obj **env, Obj **list)
+{
+  DEFINE4 (lp, vec, rank, elem);
+  *lp = eval_list (root, env, list);
+  if (length (*lp) != 3)
+    ERROR ("vector-put needs three arguments");
+  *vec = (*list)->car;
+  *rank = (*list)->cdr->car;
+  *elem = (*list)->cdr->cdr->car;
+  if (!*vec || (*vec)->type != TVECTOR)
+    {
+      if (debug_gc)
+        WARNING ("first arg of vector-put is not a vector");
+      return Nil;
+    };
+  if (!*rank || (*rank)->type != TINT)
+    {
+      if (debug_gc)
+        WARNING ("second arg of vector-put is not an int");
+      return Nil;
+    };
+  intptr_t intrank = (*rank)->value;
+  uint32_t vecsiz = (*vec)->vec.vec_size;
+  if (intrank < 0)
+    intrank += (intptr_t) vecsiz;
+  if (intrank >= 0 && intrank < (intptr_t) vecsiz)
+    (*vec)->vec.vec_data[intrank] = *elem;
+  return True;
+}                               /* end prim_vector_put */
+
+
 // (list expr ...)
 static Obj *
 prim_list (void *root, Obj **env, Obj **list)
@@ -2337,7 +2402,8 @@ define_primitives (void *root, Obj **env)
   add_primitive (root, env, "vector", prim_vector);
   // prim_length should work for strings, lists, vectors
   add_primitive (root, env, "length", prim_length);
-#warning should define more vector primitives (and length)
+  add_primitive (root, env, "vector-get", prim_vector_get);
+  add_primitive (root, env, "vector-put", prim_vector_put);
 }                               /* end define_primitives */
 
 //======================================================================
