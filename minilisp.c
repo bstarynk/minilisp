@@ -2112,7 +2112,6 @@ prim_ge (void *root, Obj **env, Obj **list)
     }
 }                               /* end prim_ge */
 
-#warning should add vector primitives
 
 static Obj *
 handle_function (void *root, Obj **env, Obj **list, int type)
